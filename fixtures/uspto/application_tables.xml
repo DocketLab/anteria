@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Hand-written for the parser tests: the shape of an ICE us-patent-application, with a table,
+     a line break and nested claim elements. Not a real publication. -->
+<!DOCTYPE us-patent-application SYSTEM "us-patent-application-v46-2022-02-17.dtd" [ ]>
+<us-patent-application lang="EN" dtd-version="v4.6 2022-02-17" country="US">
+<us-bibliographic-data-application lang="EN" country="US">
+<publication-reference>
+<document-id><country>US</country><doc-number>20210000001</doc-number><kind>A1</kind><date>20210107</date></document-id>
+</publication-reference>
+<application-reference appl-type="utility">
+<document-id><country>US</country><doc-number>17000001</doc-number><date>20200601</date></document-id>
+</application-reference>
+<invention-title id="d2e43">Widget</invention-title>
+</us-bibliographic-data-application>
+<abstract id="abstract">
+<p id="p-0001" num="0000">A widget with a <b>sprocket</b>.</p>
+</abstract>
+<description id="description">
+<heading id="h-0001" level="1">BACKGROUND</heading>
+<p id="p-0002" num="0001">Results are shown in Table 1:
+<tables id="TABLE-US-00001" num="00001">
+<table frame="none" colsep="0" rowsep="0">
+<tgroup align="left" colsep="0" rowsep="0" cols="2">
+<thead><row><entry>Sample</entry><entry>Load (N)</entry></row></thead>
+<tbody><row><entry>A</entry><entry>12</entry></row><row><entry>B</entry><entry>15<br/>kN</entry></row></tbody>
+</tgroup>
+</table>
+</tables>
+</p>
+<p id="p-0003" num="0002">Line one<br/>line two.</p>
+</description>
+<claims id="claims">
+<claim id="CLM-00001" num="00001">
+<claim-text>1. A widget comprising:
+<claim-text>a sprocket; and</claim-text>
+<claim-text>a lever.</claim-text>
+</claim-text>
+</claim>
+<claim id="CLM-00002" num="00002">
+<claim-text>2. The widget of <claim-ref idref="CLM-00001">claim 1</claim-ref>, wherein the lever is steel.</claim-text>
+</claim>
+</claims>
+</us-patent-application>

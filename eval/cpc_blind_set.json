@@ -1,0 +1,726 @@
+[
+ {
+  "id": "WO2013123543A1",
+  "field": "(first manual test)",
+  "title": "METHOD FOR FAULT RECOGNITION IN A SYSTEM OF SYSTEMS",
+  "abstract": "The invention relates to a method for fault recognition in a distributed real-time computer system comprising fault containment units (FCUs), more particularly a fault-tolerant system of systems (SoS), having a global timebase, wherein the fault containment units communicate by means of messages via at least one message distribution unit, wherein a commitment time is associated with a message formed by a fault containment unit, and wherein a message distribution unit that receives a message relays the message to one or more fault containment units operating in parallel, and wherein a processing fault containment unit (VFCU) does not transmit any of its results that are influenced by one or more of the received messages to the environment of the processing fault containment unit or use them for changing the inner state of the processing fault containment unit before the commitment times associated with the received messages.",
+  "cpc": [
+   {
+    "symbol": "G06F11/0709",
+    "kind": "main"
+   },
+   {
+    "symbol": "G06F11/0784",
+    "kind": "main"
+   },
+   {
+    "symbol": "G06F11/2294",
+    "kind": "main"
+   },
+   {
+    "symbol": "G06F11/1629",
+    "kind": "main"
+   },
+   {
+    "symbol": "G06F2201/805",
+    "kind": "indexing"
+   }
+  ]
+ },
+ {
+  "id": "EP4295842A1",
+  "field": "A61K9",
+  "title": "A SKIN CARE COMPOSITION",
+  "abstract": "The present disclosure relates to a skin care composition comprising boswellic acids and vitamin B12 or derivatives thereof. The compositions can be advantageously used in a method of treatment of dermatological conditions, disorders or diseases, in particular psoriasis, more particularly plaque psoriasis.",
+  "cpc": [
+   {
+    "symbol": "A61K31/17",
+    "kind": "main"
+   },
+   {
+    "symbol": "A61K31/19",
+    "kind": "main"
+   },
+   {
+    "symbol": "A61K31/714",
+    "kind": "main"
+   },
+   {
+    "symbol": "A61K9/0014",
+    "kind": "main"
+   },
+   {
+    "symbol": "A61P17/06",
+    "kind": "main"
+   },
+   {
+    "symbol": "A61K2300/00",
+    "kind": "indexing"
+   }
+  ]
+ },
+ {
+  "id": "EP4295651A1",
+  "field": "A01B",
+  "title": "WEEDING UNIT AND METHOD FOR TREATING AN AGRICULTURAL FIELD",
+  "abstract": "A weeding unit (4a, 4b) for treating an agricultural field (9) includes a carrier (10), at least one working lever (15a, 15b) moveably connected with the carrier (10), at least one actuator (11, 12) for moving the at least one working lever (15a, 15b) and a control unit (14). The control unit (14) is configured to distinguish crop (7) from weed (8) and to control the at least one actuator (11, 12) for treating the weed (8). The at least one working lever (15a, 15b) includes a weeding knife (18, 27) and at least one harrowing tine (26, 35). The agricultural field (9) may be treated according to a method.",
+  "cpc": [
+   {
+    "symbol": "A01B39/18",
+    "kind": "main"
+   },
+   {
+    "symbol": "A01B79/005",
+    "kind": "main"
+   }
+  ]
+ },
+ {
+  "id": "EP4296916A1",
+  "field": "B60L53",
+  "title": "SCHEDULING ELECTRIC VEHICLES (EVS) FOR CHARGING AT ELECTRIC VEHICLE CHARGING STATION (EVCS)",
+  "abstract": "This disclosure relates generally to real-time scheduling EVs for charging at electric vehicle charging station (EVCS). The EVCS enables charging of EVs, procure power from open markets at time varying prices. The estimation of demand profile for EVCS is very challenging as arrival of Electric Vehicles (EVs) is not known to EVCS apriori and is also heavily dependent on several uncertain factors associated with the EVs such as EVs individual power requirements, driving and travel patterns, EV owner behavior etc. The disclosure estimates a demand profile of an EVCS, optimizes the demand profile and schedules EV arrivals in real time. The scheduling is performed by offering flexibility by 1) increasing parking hours so that charging sessions can be scheduled in lower price periods and 2) participating in peer-to-peer transfer, so that EV with extra parking time charged during lower price periods can transfer power to others during high price periods.",
+  "cpc": [
+   {
+    "symbol": "B60L53/64",
+    "kind": "main"
+   },
+   {
+    "symbol": "G06Q10/022",
+    "kind": "main"
+   },
+   {
+    "symbol": "G06Q10/04",
+    "kind": "main"
+   },
+   {
+    "symbol": "G06Q10/0631",
+    "kind": "main"
+   },
+   {
+    "symbol": "G06Q30/0201",
+    "kind": "main"
+   },
+   {
+    "symbol": "G06Q30/0283",
+    "kind": "main"
+   },
+   {
+    "symbol": "G06Q50/06",
+    "kind": "main"
+   },
+   {
+    "symbol": "G06Q50/40",
+    "kind": "main"
+   },
+   {
+    "symbol": "B60L2260/44",
+    "kind": "indexing"
+   },
+   {
+    "symbol": "B60L2260/50",
+    "kind": "indexing"
+   },
+   {
+    "symbol": "B60L2260/54",
+    "kind": "indexing"
+   },
+   {
+    "symbol": "Y02T10/70",
+    "kind": "indexing"
+   },
+   {
+    "symbol": "Y02T10/7072",
+    "kind": "indexing"
+   },
+   {
+    "symbol": "Y02T90/12",
+    "kind": "indexing"
+   }
+  ]
+ },
+ {
+  "id": "EP4295972A1",
+  "field": "B29C64",
+  "title": "APPARATUS FOR ADDITIVE MANUFACTURING, HAVING AN EASILY CONNECTABLE CONTAINER",
+  "abstract": "The invention relates to an apparatus for additive manufacturing of a workpiece with a laser beam. Preferably, the apparatus is designed to build up the workpiece in layers, each layer consisting of powder which is at least locally connected by the laser beam. The workpiece can be manufactured in a container (18) of a first container arrangement (14) with a lowerable and liftable holder, and the powder can be provided from another container of a second container arrangement. At least one of the container arrangements (14) can be mounted and demounted, in particular tool-free, to/from a process chamber (12) of the apparatus. Mounting and demounting can be achieved via a first connection (26), comprising a first threaded part (32) and a fitting second threaded part (34). The threaded parts (32, 34) allow for a limited rotation of the container arrangement (14) with respect to the process chamber (12) for mounting and demounting of the container arrangement (14) to/from the process chamber (12). Preferably, the first threaded part is built in a flange (30) of the process chamber (12) and/or the second threaded part (34) is built in a ring (36) that can be turned at the top of the container arrangement (14).",
+  "cpc": [
+   {
+    "symbol": "B22F10/28",
+    "kind": "main"
+   },
+   {
+    "symbol": "B22F12/00",
+    "kind": "main"
+   },
+   {
+    "symbol": "B22F12/30",
+    "kind": "main"
+   },
+   {
+    "symbol": "B22F3/005",
+    "kind": "main"
+   },
+   {
+    "symbol": "B29C64/153",
+    "kind": "main"
+   },
+   {
+    "symbol": "B29C64/259",
+    "kind": "main"
+   },
+   {
+    "symbol": "B33Y30/00",
+    "kind": "main"
+   },
+   {
+    "symbol": "B33Y40/00",
+    "kind": "main"
+   },
+   {
+    "symbol": "F16B21/04",
+    "kind": "main"
+   },
+   {
+    "symbol": "F16B7/182",
+    "kind": "main"
+   },
+   {
+    "symbol": "F16B9/054",
+    "kind": "main"
+   },
+   {
+    "symbol": "B22F2999/00",
+    "kind": "indexing"
+   },
+   {
+    "symbol": "Y02P10/25",
+    "kind": "indexing"
+   }
+  ]
+ },
+ {
+  "id": "EP4296265A1",
+  "field": "C07D",
+  "title": "USE OF A CATALYST COMPOSITION FOR BIARYL SYNTHESIS BY DECARBOXYLATIVE CROSS-COUPLING",
+  "abstract": "[0001]    The present invention relates to a process for coupling a heterocyclic aromatic ring AR1 and a carbocyclic or heterocyclic aromatic ring AR2 to each other by a light-assisted decarboxylative carbon-carbon cross-coupling reaction, wherein\n- a reaction medium is provided by mixing a first reactant, a second reactant and a catalyst composition, wherein the catalyst composition comprises\n(i) a palladium compound which is a palladium salt or a palladium complex or a mixture thereof, and\n(ii) a polycyclic compound of Formula (I), (II) or (III):\n\n<img class=\"EMIRef\" id=\"bdc2a222-7569-4c84-b8ab-96b94c69c927-ia01\" />\n<img class=\"EMIRef\" id=\"bdc2a222-7569-4c84-b8ab-96b94c69c927-ia02\" />\n- the reaction medium is irradiated by an external light source, thereby coupling the heterocyclic aromatic ring AR1 of the first reactant to the aromatic ring AR2 of the second reactant by a decarboxylative carbon-carbon cross-coupling reaction.",
+  "cpc": [
+   {
+    "symbol": "B01J31/006",
+    "kind": "main"
+   },
+   {
+    "symbol": "B01J31/0244",
+    "kind": "main"
+   },
+   {
+    "symbol": "B01J31/0248",
+    "kind": "main"
+   },
+   {
+    "symbol": "B01J31/2234",
+    "kind": "main"
+   },
+   {
+    "symbol": "B01J31/2239",
+    "kind": "main"
+   },
+   {
+    "symbol": "B01J31/2404",
+    "kind": "main"
+   },
+   {
+    "symbol": "B01J37/344",
+    "kind": "main"
+   },
+   {
+    "symbol": "B01J37/345",
+    "kind": "main"
+   },
+   {
+    "symbol": "C07D209/58",
+    "kind": "main"
+   },
+   {
+    "symbol": "C07D209/86",
+    "kind": "main"
+   },
+   {
+    "symbol": "C07D213/26",
+    "kind": "main"
+   },
+   {
+    "symbol": "C07D219/02",
+    "kind": "main"
+   },
+   {
+    "symbol": "C07D219/14",
+    "kind": "main"
+   },
+   {
+    "symbol": "C07D241/46",
+    "kind": "main"
+   },
+   {
+    "symbol": "C07D265/38",
+    "kind": "main"
+   },
+   {
+    "symbol": "B01J2231/4205",
+    "kind": "indexing"
+   },
+   {
+    "symbol": "B01J2531/0288",
+    "kind": "indexing"
+   },
+   {
+    "symbol": "B01J2531/824",
+    "kind": "indexing"
+   }
+  ]
+ },
+ {
+  "id": "EP4295860A1",
+  "field": "C12N15",
+  "title": "ENGINEERED HUMAN T CELLS COMPRISING A SWITCHABLE CHIMERIC ANTIGEN CELL SURFACE RECEPTOR AND METHODS FOR GENERATING THEM",
+  "abstract": "The present invention relates to an engineered human T cell comprising a switchable chimeric antigen cell surface receptor, a pharmaceutical composition comprising the engineered human T cell, a kit comprising the engineered human T cell and a targeting module and a method for generating the engineered human T cell.",
+  "cpc": [
+   {
+    "symbol": "A61K40/11",
+    "kind": "main"
+   },
+   {
+    "symbol": "A61K40/31",
+    "kind": "main"
+   },
+   {
+    "symbol": "A61K40/4217",
+    "kind": "main"
+   },
+   {
+    "symbol": "C07K14/7051",
+    "kind": "main"
+   },
+   {
+    "symbol": "C07K16/18",
+    "kind": "main"
+   },
+   {
+    "symbol": "C07K16/2866",
+    "kind": "main"
+   },
+   {
+    "symbol": "C12N15/113",
+    "kind": "main"
+   },
+   {
+    "symbol": "A61K2239/15",
+    "kind": "indexing"
+   },
+   {
+    "symbol": "A61K2239/24",
+    "kind": "indexing"
+   },
+   {
+    "symbol": "A61K2239/48",
+    "kind": "indexing"
+   },
+   {
+    "symbol": "A61K40/50",
+    "kind": "main"
+   },
+   {
+    "symbol": "C07K2317/31",
+    "kind": "indexing"
+   },
+   {
+    "symbol": "C07K2317/622",
+    "kind": "indexing"
+   },
+   {
+    "symbol": "C07K2319/03",
+    "kind": "indexing"
+   },
+   {
+    "symbol": "C07K2319/40",
+    "kind": "indexing"
+   },
+   {
+    "symbol": "C12N2310/20",
+    "kind": "indexing"
+   }
+  ]
+ },
+ {
+  "id": "EP4295935A1",
+  "field": "D06F",
+  "title": "FILTER MEMBER AND WASHING MACHINE",
+  "abstract": "A filter member is detachably mounted in a filter case formed with an inflow port through which washing water flows in and an outflow port through which the washing water flows out. The filter member includes a rib-shaped portion partitioning through holes adjacent to each other. At least one of the through holes is inclined from an inner peripheral surface of the filter member.",
+  "cpc": [
+   {
+    "symbol": "B01D29/44",
+    "kind": "main"
+   },
+   {
+    "symbol": "D06F39/10",
+    "kind": "main"
+   },
+   {
+    "symbol": "B01D2201/306",
+    "kind": "indexing"
+   },
+   {
+    "symbol": "D06F2103/42",
+    "kind": "indexing"
+   },
+   {
+    "symbol": "D06F2105/34",
+    "kind": "indexing"
+   }
+  ]
+ },
+ {
+  "id": "EP4296445A1",
+  "field": "E04B",
+  "title": "GLAZED BALCONY WITH INTEGRATED HEAT PUMP",
+  "abstract": "The invention relates to a balcony system (1) comprising:- a glass wall (20) for railing;- a support structure (21) for securing the glass wall (20), wherein the glass wall (20) is provided with an opening (22);- an element (40) for enclosing at least an inwardly exposed portion of the outer unit (31) having a front side, a back side, a top side and two edge sides, wherein the element (40) is configured for guiding supply air past the outer unit (31) on at least the top side and the edge sides, and into an inlet on the back side; and- a drainage pipe (50) for connecting the outer unit (31) to a drainage system (55).",
+  "cpc": [
+   {
+    "symbol": "F24F1/40",
+    "kind": "main"
+   },
+   {
+    "symbol": "F24F1/48",
+    "kind": "main"
+   },
+   {
+    "symbol": "F24F1/56",
+    "kind": "main"
+   },
+   {
+    "symbol": "F24F1/60",
+    "kind": "main"
+   },
+   {
+    "symbol": "E04B1/003",
+    "kind": "main"
+   },
+   {
+    "symbol": "F24F2013/227",
+    "kind": "indexing"
+   },
+   {
+    "symbol": "F24F2013/242",
+    "kind": "indexing"
+   }
+  ]
+ },
+ {
+  "id": "EP4296551A1",
+  "field": "F16H",
+  "title": "ACTUATOR FOR VEHICLE COOLANT CONTROL VALVE",
+  "abstract": "An actuator for a vehicle coolant control valve according to the present invention includes: a drive unit (20) to generate driving power; an output unit (30) to drive a control valve, which selectively opens/closes a coolant flow for a vehicle using the driving power provided by the drive unit (20); and a sensing unit (40) to sense an output condition of the output unit (30), wherein the sensing unit (40) is provided with a position sensor to sense a position of the output unit (30) and an electro-magnetic compatibility (EMC) filter to filter EMC. According to the above configuration, a single printed circuit board may have a function of an EMC board and a function of a sensor board, which are advantageous in ensuring space and design freedom to thus contribute to improvement of control quality.",
+  "cpc": [
+   {
+    "symbol": "F16H55/06",
+    "kind": "main"
+   },
+   {
+    "symbol": "F16H55/17",
+    "kind": "main"
+   },
+   {
+    "symbol": "F16K31/046",
+    "kind": "main"
+   },
+   {
+    "symbol": "F16K31/53",
+    "kind": "main"
+   },
+   {
+    "symbol": "F16K37/0041",
+    "kind": "main"
+   },
+   {
+    "symbol": "H02K11/02",
+    "kind": "main"
+   },
+   {
+    "symbol": "H02K11/21",
+    "kind": "main"
+   },
+   {
+    "symbol": "H02K11/33",
+    "kind": "main"
+   },
+   {
+    "symbol": "H02K7/1166",
+    "kind": "main"
+   },
+   {
+    "symbol": "F16H1/16",
+    "kind": "main"
+   },
+   {
+    "symbol": "F16H2055/065",
+    "kind": "indexing"
+   },
+   {
+    "symbol": "F16H37/041",
+    "kind": "main"
+   },
+   {
+    "symbol": "H02K2211/03",
+    "kind": "indexing"
+   }
+  ]
+ },
+ {
+  "id": "EP4296586A1",
+  "field": "F24F",
+  "title": "SYSTEM AND METHOD FOR ESTIMATING ELECTRICAL POWER CONSUMPTION OF AN AIR-CONDITIONING SYSTEM",
+  "abstract": "[0001]    Disclosed is a method for estimating electrical energy consumption of an air-conditioning system comprising the steps of: (a.) receiving a first set of running parameters from an indoor unit of the air-conditioning system; (b.) receiving a second set of running parameters from an outdoor unit of the air-conditioning system; (c.) calculating a capacity parameter for the indoor unit based on the first set of running parameters; (d.) obtaining readings from a power meter associated with the air-conditioning system; (e.) deriving a lookup table based on the capacity parameter, the second set of running parameters, and the readings from the power meter; and\n(f.) updating the capacity parameter in the lookup table based on readings obtained from the power meter.",
+  "cpc": [
+   {
+    "symbol": "F24F11/46",
+    "kind": "main"
+   },
+   {
+    "symbol": "G01R22/10",
+    "kind": "main"
+   },
+   {
+    "symbol": "F24F2140/60",
+    "kind": "indexing"
+   }
+  ]
+ },
+ {
+  "id": "EP4296902A1",
+  "field": "G06N3",
+  "title": "PROCESSOR SYSTEM AND METHOD FOR OPERATING THE SAME",
+  "abstract": "[0001]    A processor system (1) is disclosed herein that comprises a plurality of processor cores and a message exchange network, that is configured to execute a neural network having at least a first and a second neural network layer. A first of the processor cores is configured to transmit a plurality of activation event data in a packed message, which packed message comprises a common indication for a source of the plurality of activation event data in the first neural network layer. Therewith a load of the message exchange network can be significantly reduced. Also a number of memory accesses can be reduced.",
+  "cpc": [
+   {
+    "symbol": "G06F9/5066",
+    "kind": "main"
+   },
+   {
+    "symbol": "G06F9/542",
+    "kind": "main"
+   },
+   {
+    "symbol": "G06F9/546",
+    "kind": "main"
+   },
+   {
+    "symbol": "G06N3/0464",
+    "kind": "main"
+   },
+   {
+    "symbol": "G06N3/048",
+    "kind": "main"
+   },
+   {
+    "symbol": "G06N3/063",
+    "kind": "main"
+   },
+   {
+    "symbol": "G06N3/0495",
+    "kind": "main"
+   }
+  ]
+ },
+ {
+  "id": "EP4296279A1",
+  "field": "G01N33",
+  "title": "ANTI-TRANSTHYRETIN (TTR) BINDING PROTEINS AND USES THEREOF",
+  "abstract": "[0001]    Transthyretin amyloidosis is characterized by progressive deposition of the plasma protein transthyretin in the myocardium, peripheral nerves and/or other tissues, which can ultimately lead to congestive heart failure, polyneuropathy and death. The present invention provides binding proteins that can specifically bind to an isoaspartate residue in a transthyretin protein as well as their therapeutic, diagnostic and prognostic uses.",
+  "cpc": [
+   {
+    "symbol": "A61K49/0002",
+    "kind": "main"
+   },
+   {
+    "symbol": "A61P25/02",
+    "kind": "main"
+   },
+   {
+    "symbol": "A61P9/00",
+    "kind": "main"
+   },
+   {
+    "symbol": "C07K16/18",
+    "kind": "main"
+   },
+   {
+    "symbol": "G01N33/6893",
+    "kind": "main"
+   },
+   {
+    "symbol": "C07K2317/33",
+    "kind": "indexing"
+   },
+   {
+    "symbol": "C07K2317/73",
+    "kind": "indexing"
+   },
+   {
+    "symbol": "C07K2317/92",
+    "kind": "indexing"
+   },
+   {
+    "symbol": "G01N2800/32",
+    "kind": "indexing"
+   },
+   {
+    "symbol": "G01N2800/7047",
+    "kind": "indexing"
+   }
+  ]
+ },
+ {
+  "id": "EP4297469A1",
+  "field": "H04W72",
+  "title": "METHOD FOR DETERMINING REMOTE RADIO DEVICE AND DISTRIBUTED AP",
+  "abstract": "A method for determining a remote radio device and a distributed AP are provided. The method includes: A baseband device determines parameters of uplink signals received by N remote radio devices, where N is a natural number greater than 1. The baseband device selects, based on the parameters, at least one remote radio device from the N remote radio devices as a remote radio device in a target set. The baseband device performs decoding based on an uplink signal received by the remote radio device in the target set, or positions a terminal device based on an uplink signal received by the remote radio device in the target set. Before uplink joint decoding is performed on received uplink signals or a terminal device that sends the uplink signal is positioned, an RRU that may cause a high bit error rate or a large positioning error is identified and a signal of the RRU is shielded, thereby improving decoding accuracy and positioning accuracy of uplink joint reception performed by a plurality of RRUs in a distributed AP architecture.",
+  "cpc": [
+   {
+    "symbol": "H04B17/318",
+    "kind": "main"
+   },
+   {
+    "symbol": "H04L25/03286",
+    "kind": "main"
+   },
+   {
+    "symbol": "H04L5/0048",
+    "kind": "main"
+   },
+   {
+    "symbol": "H04W24/02",
+    "kind": "main"
+   },
+   {
+    "symbol": "H04W24/08",
+    "kind": "main"
+   },
+   {
+    "symbol": "H04W4/02",
+    "kind": "main"
+   },
+   {
+    "symbol": "H04W64/00",
+    "kind": "main"
+   },
+   {
+    "symbol": "H04W64/003",
+    "kind": "main"
+   },
+   {
+    "symbol": "H04W72/1268",
+    "kind": "main"
+   },
+   {
+    "symbol": "H04W72/54",
+    "kind": "main"
+   },
+   {
+    "symbol": "H04W88/085",
+    "kind": "main"
+   },
+   {
+    "symbol": "H04W48/20",
+    "kind": "main"
+   }
+  ]
+ },
+ {
+  "id": "EP4297149A1",
+  "field": "H01M10",
+  "title": "BUSBAR ASSEMBLY",
+  "abstract": "[0001]    Battery system (10) comprising at least one battery cell (12, 14) and a busbar assembly (16) and busbar assembly (16) for an electric vehicle having a busbar (18) for electric power distribution and a connector (20), wherein the busbar (18) comprises a body made of conducting material, the body being at least partially hollow, such that the busbar (18) comprises at least one conductive inner surface (22) and an air gap adapted to increase cooling efficiency by natural convection.",
+  "cpc": [
+   {
+    "symbol": "B60R16/033",
+    "kind": "main"
+   },
+   {
+    "symbol": "H01B5/06",
+    "kind": "main"
+   },
+   {
+    "symbol": "H01M10/613",
+    "kind": "main"
+   },
+   {
+    "symbol": "H01M10/625",
+    "kind": "main"
+   },
+   {
+    "symbol": "H01M10/647",
+    "kind": "main"
+   },
+   {
+    "symbol": "H01M10/653",
+    "kind": "main"
+   },
+   {
+    "symbol": "H01M10/6551",
+    "kind": "main"
+   },
+   {
+    "symbol": "H01M10/6553",
+    "kind": "main"
+   },
+   {
+    "symbol": "H01M50/503",
+    "kind": "main"
+   },
+   {
+    "symbol": "H01M50/505",
+    "kind": "main"
+   },
+   {
+    "symbol": "H01M50/522",
+    "kind": "main"
+   },
+   {
+    "symbol": "H01M50/524",
+    "kind": "main"
+   },
+   {
+    "symbol": "H01M50/526",
+    "kind": "main"
+   },
+   {
+    "symbol": "H02G5/10",
+    "kind": "main"
+   },
+   {
+    "symbol": "H01M2220/20",
+    "kind": "indexing"
+   },
+   {
+    "symbol": "Y02E60/10",
+    "kind": "indexing"
+   }
+  ]
+ },
+ {
+  "id": "EP4295734A1",
+  "field": "A47J",
+  "title": "WHISK AND KITCHEN APPLIANCE",
+  "abstract": "[0001]    Disclosed are a whisk 20 for or of a kitchen appliance 100, and a kitchen appliance 100 comprising such whisk 20. The whisk comprises a rod 21 for connection to a drive, a plurality of bows 23 each having a first end 23e<1> and a second end 23e<2>, the first end 23e<1> connected to the rod 21 by means of a connector portion 22. Moreover, the whisk comprises a joining element 24 which is spaced apart from the rod 21 and to which the second ends 23e2 of the bows 23 are fixed.",
+  "cpc": [
+   {
+    "symbol": "A47J43/0711",
+    "kind": "main"
+   },
+   {
+    "symbol": "A47J43/1087",
+    "kind": "main"
+   }
+  ]
+ }
+]

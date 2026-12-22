@@ -1,0 +1,33 @@
+{
+ "count": 1,
+ "patentFileWrapperDataBag": [
+  {
+   "applicationNumberText": "18597857",
+   "pgpubDocumentMetaData": {
+    "fileCreateDateTime": "2024-10-31T08:39:35",
+    "fileLocationURI": "https://api.uspto.gov/api/v1/datasets/products/files/APPXML-SPLT/2024/ipa241031/18597857_20240362478.xml",
+    "productIdentifier": "APPXML",
+    "xmlFileName": "18597857_20240362478.xml",
+    "zipFileName": "ipa241031.zip"
+   },
+   "lastIngestionDateTime": "2026-04-17T04:00:03",
+   "applicationMetaData": {
+    "applicationStatusDescriptionText": "Docketed New Case - Ready for Examination",
+    "applicationTypeCode": "UTL",
+    "earliestPublicationDate": "2024-10-31",
+    "earliestPublicationNumber": "US20240362478A1",
+    "filingDate": "2024-03-06",
+    "inventionTitle": "CERTIFIABLE OUT-OF-DISTRIBUTION GENERALIZATION METHOD, MEDIUM, AND ELECTRONIC DEVICE",
+    "publicationCategoryBag": [
+     "Pre-Grant Publications - PGPub"
+    ],
+    "publicationDateBag": [
+     "2024-10-31"
+    ],
+    "publicationSequenceNumberBag": [
+     "0362478"
+    ]
+   }
+  }
+ ]
+}
