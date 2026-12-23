@@ -21,7 +21,12 @@
 //! Every count and page is a `published_search` request through the [`SearchCache`], paced like
 //! any other; a job waits when this server's pacing or an OPS suspension holds it back, and stops
 //! when OPS rejects the quota. Before harvesting, a job estimates the pages it needs and refuses a
-//! query that would need more than its `max_searches`.
+//! query that would need more than its `max_searches`, or more than the daily limits leave.
+//!
+//! Each search sent to OPS counts as a call, with its data, toward the daily limits of the account
+//! and of the token that started the job. It is written to the usage log as it is sent, so that
+//! other calls see it at once; the job checks the limits before each search ([`Account`]) and
+//! stops, with what it has read, when one is reached. Calls that only wait for a job count as none.
 //!
 //! # Jobs
 //!
@@ -47,6 +52,7 @@
 
 use crate::biblio;
 use crate::cache::SearchCache;
+use crate::db::{Db, Outcome, UsageEntry};
 use crate::fit::Rest;
 use crate::ops::{OpsClient, OpsRequest, PaceInfo, Service};
 use crate::tools::{
@@ -254,6 +260,12 @@ fn group_arg(a: &Args) -> Result<Vec<String>, ToolError> {
         .collect()
 }
 
+/// Whether a `portfolio_stats` call only waits for (or cancels) a job: it asks nothing of OPS, so
+/// it counts toward no daily limit, and is answered when one is reached.
+pub fn waits_for_job(tool: &str, a: &Args) -> bool {
+    tool == "portfolio_stats" && matches!(s(a, "job"), Ok(Some(_)))
+}
+
 /// `portfolio_stats`: start a job, or wait for one.
 pub async fn stats(
     ops: &Arc<OpsClient>,
@@ -301,6 +313,12 @@ pub async fn stats(
                 max_searches,
                 top,
                 group,
+                account: Account {
+                    db: caller.db.clone(),
+                    user_id: caller.user_id,
+                    token_id: caller.token_id,
+                    row: None,
+                },
                 this_year: chrono::Datelike::year(&chrono::Utc::now()),
                 used: 0,
                 paced: None,
@@ -405,6 +423,81 @@ enum Stop {
     Failed(String),
 }
 
+/// Who a job's searches count for.
+struct Account {
+    /// The database, for the limits and the usage log.
+    db: Db,
+    /// The account that started the job.
+    user_id: i64,
+    /// The token it was started with.
+    token_id: Option<i64>,
+    /// The job's entry in the usage log, once it has sent a search.
+    row: Option<i64>,
+}
+
+impl Account {
+    /// How many more searches the daily limits allow today, with the limit that says so (`None`:
+    /// no limit on calls). An error when a limit is reached, or when the account or the token may
+    /// no longer be used. The limits are read again each time, as an admin may change them.
+    async fn left(&self) -> Result<Option<(i64, String)>, Stop> {
+        let unread = |e| {
+            tracing::error!("usage lookup failed: {e:#}");
+            Stop::Failed("internal error while checking usage limits".into())
+        };
+        let gone = |whose| Stop::Failed(format!("stopped: your {whose} was disabled or removed"));
+        let user = self.db.get_user(self.user_id).await.map_err(unread)?;
+        let user = user.filter(|u| u.enabled).ok_or_else(|| gone("account"))?;
+        let used = self.db.quota_usage_today(self.user_id).await.map_err(unread)?;
+        let mut scopes = vec![("account", user.daily_requests, user.daily_bytes, used)];
+        if let Some(id) = self.token_id {
+            let token = self.db.token(self.user_id, id).await.map_err(unread)?;
+            let token = token
+                .filter(|t| t.enabled && !t.expired(crate::db::now()))
+                .ok_or_else(|| gone("key"))?;
+            let used = self.db.token_quota_usage_today(id).await.map_err(unread)?;
+            scopes.push(("key", token.daily_requests, token.daily_bytes, used));
+        }
+        let mut left: Option<(i64, String)> = None;
+        for (whose, calls, bytes, used) in scopes {
+            if let Some(max) = bytes.filter(|m| used.bytes >= *m) {
+                return Err(Stop::Failed(format!(
+                    "stopped: the daily data limit of your {whose} is reached ({:.1} MB). It resets at 00:00 UTC",
+                    max as f64 / 1_048_576.0
+                )));
+            }
+            let Some(max) = calls else { continue };
+            let n = max - used.requests;
+            if n <= 0 {
+                return Err(Stop::Failed(format!(
+                    "stopped: the daily request limit of your {whose} is reached ({max} calls; each search of a job counts as one). It resets at 00:00 UTC"
+                )));
+            }
+            if left.as_ref().is_none_or(|(l, _)| n < *l) {
+                left = Some((n, format!("the daily request limit of your {whose} ({max} calls)")));
+            }
+        }
+        Ok(left)
+    }
+
+    /// Count one search sent to OPS, which received `bytes`, `since` the job started.
+    async fn count(&mut self, bytes: usize, since: Instant) {
+        let entry = UsageEntry {
+            user_id: self.user_id,
+            token_id: self.token_id,
+            ts: crate::db::now(),
+            tool: "portfolio_stats".into(),
+            outcome: Outcome::Job,
+            bytes: bytes as i64,
+            duration_ms: since.elapsed().as_millis() as i64,
+            detail: Some("searches sent by the job, each counted as a call".into()),
+        };
+        match self.db.log_job_search(self.row, entry).await {
+            Ok(row) => self.row = Some(row),
+            Err(e) => tracing::error!("failed to log a portfolio job's usage: {e:#}"),
+        }
+    }
+}
+
 /// A running harvest: what it needs and what it has used.
 struct Harvest {
     /// The job it runs for.
@@ -421,6 +514,8 @@ struct Harvest {
     top: usize,
     /// [`biblio::company_key`]s of the names in `group`.
     group: Vec<String>,
+    /// Whose limits its searches count toward.
+    account: Account,
     /// The current year, where the slices by year start.
     this_year: i32,
     /// Search requests sent to OPS (not answered from the cache).
@@ -454,24 +549,28 @@ impl Harvest {
             if self.cancelled() {
                 return Err(Stop::Cancelled);
             }
-            if self.used >= self.max_searches
-                && self.searches.page(self.job.user_id, &search_key(req)).is_none()
-            {
-                return Err(Stop::Failed(format!(
-                    "stopped after {} search requests, the job's 'max_searches': start it again with a higher one (the requests already made are cached for some minutes)",
-                    self.used
-                )));
+            // A page from the cache is no request, so no limit applies to it.
+            if self.searches.page(self.job.user_id, &search_key(req)).is_none() {
+                if self.used >= self.max_searches {
+                    return Err(Stop::Failed(format!(
+                        "stopped after {} search requests, the job's 'max_searches': start it again with a higher one (the requests already made are cached for some minutes)",
+                        self.used
+                    )));
+                }
+                self.account.left().await?;
             }
             match tools::send_search(&self.ops, &self.searches, self.job.user_id, req).await {
                 Ok(r) => {
                     if r.cached.is_none() {
                         self.used += 1;
+                        self.account.count(r.body.len(), self.job.started).await;
                     }
                     self.paced = PaceInfo::add(self.paced, r.paced);
                     return Ok(Some(r));
                 }
                 Err(e) if tools::no_results(&e) => {
                     self.used += 1;
+                    self.account.count(0, self.job.started).await;
                     return Ok(None);
                 }
                 Err(e) => match e.retry_after() {
@@ -713,6 +812,16 @@ impl Harvest {
                 self.max_searches
             )));
         }
+        if pages > 0 {
+            if let Some((left, limit)) = self.account.left().await? {
+                if pages > left as u64 {
+                    return Err(Stop::Failed(format!(
+                        "the query has {t} families and needs about {pages} more search requests, each counted as a call, \
+                         but {limit} leaves {left} today: narrow the query, or start again after 00:00 UTC"
+                    )));
+                }
+            }
+        }
         let opts = biblio::Options::new(&["citations".into(), "original_names".into()], Some("en"));
         let n_slices = slices.len();
         for i in 0..n_slices {
@@ -743,6 +852,17 @@ impl Harvest {
                 if read == 0 {
                     break;
                 }
+            }
+            let (read, wanted) = (slices[i].read, slices[i].total.min(OPS_MAX_POSITION));
+            if read < wanted {
+                let of = if slices[i].clause.is_empty() {
+                    String::new()
+                } else {
+                    format!(" of {}", slices[i].clause)
+                };
+                notes.push(format!(
+                    "OPS returned {read} of the {wanted} families{of} it had announced, so the others are missing"
+                ));
             }
         }
         Ok(())
@@ -1388,6 +1508,7 @@ mod tests {
                 "pa=big" => 0..2400,
                 "(pa=big) and pd=2026" => 0..1500,
                 "(pa=big) and pd=2025" => 1400..2400,
+                "pa=short" => 0..250,
                 _ => return None,
             })
         }
@@ -1407,7 +1528,9 @@ mod tests {
             .route("/3.2/rest-services/published-data/search/biblio", get(move |Query(q): Query<HashMap<String, String>>| async move {
                 let all = ids(&q["q"]).unwrap();
                 let (a, b) = range(&q);
-                let docs: Vec<Value> = (all.start + a - 1..(all.start + b).min(all.end)).map(|id| json!({"exchange-document": {
+                // This one announces more than it serves.
+                let served = if q["q"] == "pa=short" { all.start + 200 } else { all.end };
+                let docs: Vec<Value> = (all.start + a - 1..(all.start + b).min(served)).map(|id| json!({"exchange-document": {
                     "@country": "EP", "@doc-number": id.to_string(), "@kind": "A1", "@family-id": id.to_string(),
                     "bibliographic-data": {
                         "publication-reference": {"document-id": {"@document-id-type": "docdb", "country": "EP", "doc-number": id.to_string(), "kind": "A1", "date": if id < 1400 { "20260101" } else { "20250101" }}},
@@ -1424,7 +1547,79 @@ mod tests {
         format!("http://{addr}/3.2")
     }
 
-    fn harvest(
+    /// An account with these limits per day, in a database of its own.
+    async fn account(daily_requests: Option<i64>, daily_bytes: Option<i64>) -> Account {
+        let db = Db::open_in_memory().unwrap();
+        let fields = crate::db::UserFields {
+            name: "alice".into(),
+            email: None,
+            notes: None,
+            enabled: true,
+            is_admin: false,
+            mfa_required: false,
+            allowed_services: None,
+            trusted_only: false,
+            allowed_tools: vec!["portfolio_stats".into()],
+            rate_per_minute: None,
+            daily_requests,
+            daily_bytes,
+            max_response_chars: None,
+        };
+        let user_id = db.create_user(fields).await.unwrap();
+        Account { db, user_id, token_id: None, row: None }
+    }
+
+    #[tokio::test]
+    async fn searches_count_toward_the_daily_limits() {
+        let base = mock_ops().await;
+        let run = |daily_requests, daily_bytes| {
+            let base = base.clone();
+            async move {
+                let jobs = Jobs::default();
+                let searches = Arc::new(SearchCache::new(100_000_000, Duration::from_secs(900)));
+                let (mut h, job) = harvest(base, 300, &jobs, &searches).await;
+                h.account = account(daily_requests, daily_bytes).await;
+                let (db, id) = (h.account.db.clone(), h.account.user_id);
+                h.run().await;
+                (job.snapshot(), db.quota_usage_today(id).await.unwrap())
+            }
+        };
+        // 4 counts and 25 pages: exactly the limit is enough.
+        let (r, used) = run(Some(29), None).await;
+        assert_eq!((&r["status"], used.requests), (&json!("done"), 29), "{r}");
+        assert!(used.bytes > 0);
+
+        // One less is refused once the pages are known, before reading them.
+        let (r, used) = run(Some(28), None).await;
+        assert_eq!((&r["status"], used.requests), (&json!("failed"), 4), "{r}");
+        assert!(r["error"].as_str().unwrap().contains("leaves 24 today"), "{r}");
+
+        // Reached while counting.
+        let (r, used) = run(Some(2), None).await;
+        assert_eq!((&r["status"], used.requests), (&json!("failed"), 2), "{r}");
+        assert!(r["error"].as_str().unwrap().contains("daily request limit"), "{r}");
+
+        // The data limit stops the job at the page that crosses it, keeping what was read.
+        let (r, used) = run(None, Some(5_000)).await;
+        assert_eq!((&r["status"], &r["complete"]), (&json!("failed"), &json!(false)), "{r}");
+        assert!(r["error"].as_str().unwrap().contains("daily data limit"), "{r}");
+        assert_eq!((&r["families"], used.requests), (&json!(100), 5), "{r}");
+    }
+
+    #[tokio::test]
+    async fn a_job_stops_when_its_account_is_disabled() {
+        let a = account(None, None).await;
+        assert!(a.left().await.ok().unwrap().is_none());
+        a.db.set_enabled(a.user_id, false).await.unwrap();
+        assert!(
+            matches!(a.left().await, Err(Stop::Failed(m)) if m.contains("account was disabled"))
+        );
+        // A token that is gone, too.
+        let a = Account { token_id: Some(99), ..account(None, None).await };
+        assert!(matches!(a.left().await, Err(Stop::Failed(m)) if m.contains("key was disabled")));
+    }
+
+    async fn harvest(
         base: String,
         max_searches: u32,
         jobs: &Jobs,
@@ -1441,6 +1636,7 @@ mod tests {
             max_searches,
             top: 10,
             group: vec![],
+            account: account(None, None).await,
             this_year: 2026,
             used: 0,
             paced: None,
@@ -1449,11 +1645,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_page_without_results_leaves_the_report_incomplete() {
+        let jobs = Jobs::default();
+        let searches = Arc::new(SearchCache::new(100_000_000, Duration::from_secs(900)));
+        let (mut h, _) = harvest(mock_ops().await, 300, &jobs, &searches).await;
+        let job = jobs.start(2, "pa=short").ok().unwrap();
+        h.job = job.clone();
+        h.run().await;
+        let r = job.snapshot();
+        assert_eq!((&r["status"], &r["complete"]), (&json!("done"), &json!(false)), "{r}");
+        assert_eq!((&r["total"], &r["families"]), (&json!(250), &json!(200)));
+        assert!(r["notes"][0].as_str().unwrap().contains("200 of the 250"), "{r}");
+    }
+
+    #[tokio::test]
     async fn harvests_a_query_over_2000_by_year() {
         let base = mock_ops().await;
         let jobs = Jobs::default();
         let searches = Arc::new(SearchCache::new(100_000_000, Duration::from_secs(900)));
-        let (h, job) = harvest(base.clone(), 300, &jobs, &searches);
+        let (h, job) = harvest(base.clone(), 300, &jobs, &searches).await;
         // A user runs one job at a time.
         assert!(jobs.start(1, "pa=other").is_err());
         h.run().await;
@@ -1480,7 +1690,7 @@ mod tests {
 
         // The same query again within the cache's time costs no search; a small max_searches is
         // enough, since only requests sent to OPS count.
-        let (h, job) = harvest(base.clone(), 1, &jobs, &searches);
+        let (h, job) = harvest(base.clone(), 1, &jobs, &searches).await;
         h.run().await;
         let r = job.snapshot();
         assert_eq!(
@@ -1491,7 +1701,7 @@ mod tests {
 
         // A job that would need more than its max_searches is refused after counting.
         let other = Arc::new(SearchCache::new(100_000_000, Duration::from_secs(900)));
-        let (h, job) = harvest(base, 10, &jobs, &other);
+        let (h, job) = harvest(base, 10, &jobs, &other).await;
         h.run().await;
         let r = job.snapshot();
         assert_eq!(r["status"], "failed");

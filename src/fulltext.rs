@@ -89,7 +89,10 @@ pub fn compact(v: &mut Value, language: Option<&str>) {
             if has_wanted && Some(&l) != wanted.as_ref() {
                 continue;
             }
-            by_lang.insert(l, Value::Array(lines(p, kind)));
+            // A language may come in several parts: they follow each other.
+            if let Value::Array(all) = by_lang.entry(l).or_insert_with(|| json!([])) {
+                all.extend(lines(p, kind));
+            }
         }
         if language.is_some() && !has_wanted {
             out.insert(
@@ -167,6 +170,16 @@ mod tests {
             (json!("EP.3346425.A1"), 26)
         );
         assert!(v["language_note"].as_str().unwrap().contains("'ja'"), "{v}");
+    }
+
+    #[test]
+    fn two_parts_in_one_language_are_joined() {
+        let mut v = fixture("fulltext_claims.json");
+        let at = "/ops:world-patent-data/ftxt:fulltext-documents/ftxt:fulltext-document/claims";
+        let claims = v.pointer_mut(at).unwrap();
+        *claims = json!([claims.clone(), claims.clone()]);
+        compact(&mut v, None);
+        assert_eq!(v["claims"]["en"].as_array().unwrap().len(), 2 * 26);
     }
 
     #[test]

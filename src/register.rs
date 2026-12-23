@@ -222,7 +222,10 @@ pub fn compact_document(doc: &Value) -> Value {
     let b = doc.get("reg:bibliographic-data").unwrap_or(&empty_map);
 
     // Applications: the EP one, and the PCT one of a Euro-PCT application.
-    for a in latest(b.get("reg:application-reference")) {
+    // Each keeps its own latest version: they need not have changed on the same day.
+    let mut applications: Vec<&Value> = items(b.get("reg:application-reference"));
+    applications.sort_by_key(|a| change_date(a));
+    for a in applications {
         let Some(n) = number(a) else { continue };
         let key = if n.starts_with("WO") { "pct_application" } else { "application" };
         put(&mut r, key, json!(n));
@@ -487,6 +490,21 @@ mod tests {
         for gone in ["@change", "@id", "mixed.layout", "reg:", "ADDRESS", "cdsid"] {
             assert!(!text.contains(gone), "{gone} in {text}");
         }
+    }
+
+    #[test]
+    fn the_ep_and_pct_applications_keep_their_own_latest_version() {
+        let app = |changed: &str, country: &str, n: &str, date: &str| {
+            json!({"@change-date": changed, "reg:document-id":
+                {"reg:country": country, "reg:doc-number": n, "reg:date": date}})
+        };
+        let r = compact_document(&json!({"reg:bibliographic-data": {"reg:application-reference": [
+            app("20200301", "EP", "17197096", "20171018"),
+            app("20190101", "EP", "17197096", "20171017"),
+            app("20180711", "WO", "EP2017076543", "20171018")]}}));
+        assert_eq!(r["application"], "EP17197096");
+        assert_eq!(r["filing_date"], "20171018", "the newest version");
+        assert_eq!(r["pct_application"], "WOEP2017076543");
     }
 
     #[test]

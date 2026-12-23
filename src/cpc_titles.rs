@@ -287,7 +287,7 @@ fn read_title_zip(zip: &[u8]) -> Result<(String, Vec<Entry>)> {
         if file.is_dir() {
             continue;
         }
-        let name = file.name().to_string();
+        let name = file.name()?.into_owned();
         let (section, file_date) = parse_file_name(&name).ok_or_else(|| {
             anyhow!("unexpected file '{name}' in the archive (expected cpc-section-X_YYYYMMDD.txt)")
         })?;

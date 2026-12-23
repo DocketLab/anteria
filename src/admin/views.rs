@@ -10,7 +10,12 @@ use crate::prompts::{self, PromptDef, Texts};
 use crate::secrets::KeySource;
 use crate::skills::{self, SkillDef, SkillTexts};
 use crate::tools::{self, ToolDef};
-use maud::{html, Markup, PreEscaped, DOCTYPE};
+use maud::{html, Html as Markup, DOCTYPE};
+
+/// `s` put on the page as it is: only for text that is already HTML (or CSS, or a script).
+pub(super) fn pre_escaped(s: impl Into<String>) -> Markup {
+    Markup::from_already_escaped(s.into())
+}
 
 mod stats;
 pub use stats::*;
@@ -75,7 +80,7 @@ tbody th{color:var(--muted);font-weight:500;width:170px}
 .scroll{overflow-x:auto}.r{text-align:right}.muted{color:var(--muted)}.mono{font-family:var(--mono);font-size:13px}
 .badge{white-space:nowrap;display:inline-flex;align-items:center;gap:6px;padding:1px 9px;border-radius:999px;font:600 12px var(--mono);background:var(--raise);border:1px solid var(--line-2)}
 .badge::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
-.b-ok{color:var(--ok)}.b-trust{color:var(--accent)}.b-error,.b-bad{color:var(--bad)}.b-limited,.b-denied,.b-warn{color:var(--warn)}
+.b-ok{color:var(--ok)}.b-trust{color:var(--accent)}.b-error,.b-bad{color:var(--bad)}.b-limited,.b-denied,.b-warn{color:var(--warn)}.b-job{color:var(--muted)}
 .svc{display:grid;grid-template-columns:minmax(110px,1fr) auto auto;align-items:center;gap:6px 14px;font:13px var(--mono)}
 .svc .n{display:flex;align-items:center;gap:8px}.svc .c{color:var(--muted)}.svc .lim{text-align:right}
 .dot{width:8px;height:8px;border-radius:50%;display:inline-block;flex:none}
@@ -233,7 +238,7 @@ pub(super) fn icon(name: &str) -> Markup {
     };
     html! {
         svg.i viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" {
-            (PreEscaped(paths))
+            (pre_escaped(paths))
         }
     }
 }
@@ -286,9 +291,9 @@ pub(super) fn document(full_title: &str, extra_css: &str, body: Markup) -> Marku
                 meta name="robots" content="noindex";
                 title { (full_title) }
                 link rel="icon" href=(super::brand::url("favicon.ico"));
-                style { (PreEscaped(CSS)) (PreEscaped(extra_css)) }
+                style { (pre_escaped(CSS)) (pre_escaped(extra_css)) }
             }
-            body { (body) script { (PreEscaped(ADMIN_JS)) } }
+            body { (body) script { (pre_escaped(ADMIN_JS)) } }
         }
     }
 }
@@ -702,6 +707,10 @@ fn user_form_fields(f: &UserForm) -> Markup {
         textarea #notes name="notes" maxlength="1000" { (f.notes) }
         label.check { input type="checkbox" name="enabled" checked[f.enabled]; "Enabled" span.hint { "a disabled account cannot sign in, and its keys are refused" } }
         label.check { input type="checkbox" name="is_admin" checked[f.is_admin]; "Admin" span.hint { "may use every admin page, and manage accounts" } }
+        div style="margin-left:24px;max-width:480px" {
+            label for="adm-cur" { "Your current password " span.hint { "only to make an account an admin" } }
+            input #adm-cur type="password" name="current" autocomplete="current-password";
+        }
         label.check { input type="checkbox" name="mfa_required" checked[f.mfa_required]; "Require two-factor sign-in"
             span.hint { "until it is set up, the account reaches only its Account page and its keys are refused" } }
 
@@ -920,16 +929,6 @@ pub fn user_detail(s: &Session, p: &UserPage) -> Markup {
                     form.inline method="post" action={ "/admin/users/" (u.id) "/toggle" } {
                         (csrf(s)) button.btn type="submit" { (icon("power")) @if u.enabled { "Disable" } @else { "Enable" } }
                     }
-                    form.inline method="post" action={ "/admin/users/" (u.id) "/setup-link" }
-                        data-confirm="Make a new setup link? An earlier link stops working; a password already set stays until the new link is used." {
-                        (csrf(s)) button.btn type="submit" { (icon("key")) "New setup link" }
-                    }
-                    @if u.mfa_on {
-                        form.inline method="post" action={ "/admin/users/" (u.id) "/mfa-off" }
-                            data-confirm="Turn two-factor sign-in off for this account (a lost authenticator)? It is signed out." {
-                            (csrf(s)) button.btn type="submit" { (icon("lock")) "Turn two-factor off" }
-                        }
-                    }
                     form.inline method="post" action={ "/admin/users/" (u.id) "/delete" } data-confirm="Delete this account, its tokens, watches and usage history?" {
                         (csrf(s)) button.btn.danger type="submit" { (icon("trash")) "Delete" }
                     }
@@ -957,6 +956,28 @@ pub fn user_detail(s: &Session, p: &UserPage) -> Markup {
                     (csrf(s))
                     (user_form_fields(p.form))
                     p style="margin-top:24px" { button.btn.primary type="submit" { (icon("save")) "Save changes" } }
+                }
+            }
+            div.card style="margin-top:20px" #recovery {
+                h2 { (icon("key")) "Lost password or authenticator" }
+                p.muted style="margin-top:-6px" { "Both let someone into the account, so they ask for your own password." }
+                div.row {
+                    div { form method="post" action={ "/admin/users/" (u.id) "/setup-link" }
+                        data-confirm="Make a new setup link? An earlier link stops working; a password already set stays until the new link is used." {
+                        (csrf(s))
+                        label for="sl-cur" { "Your current password" }
+                        input #sl-cur type="password" name="current" required autocomplete="current-password";
+                        p style="margin-top:12px" { button.btn type="submit" { (icon("key")) "New setup link" } }
+                    } }
+                    @if u.mfa_on {
+                        div { form method="post" action={ "/admin/users/" (u.id) "/mfa-off" }
+                            data-confirm="Turn two-factor sign-in off for this account (a lost authenticator)? It is signed out." {
+                            (csrf(s))
+                            label for="mo-cur" { "Your current password" }
+                            input #mo-cur type="password" name="current" required autocomplete="current-password";
+                            p style="margin-top:12px" { button.btn type="submit" { (icon("lock")) "Turn two-factor off" } }
+                        } }
+                    }
                 }
             }
             div.card style="margin-top:20px" {
@@ -1817,7 +1838,7 @@ pub fn resource_editor(s: &Session, e: &ResourceEditor) -> Markup {
                 @let (body, title, _) = super::doc::markdown(&f.text);
                 div.card style="margin-top:20px" {
                     h2 { (icon("test")) "Preview" span.aside { "rendered roughly; clients receive the Markdown itself" } }
-                    div.md { @if !title.is_empty() { h1 { (title) } } (PreEscaped(body)) }
+                    div.md { @if !title.is_empty() { h1 { (title) } } (pre_escaped(body)) }
                 }
             }
         },
@@ -1871,7 +1892,7 @@ fn grant_filters() -> Markup {
                 "does not change what this account may use."
             }
         }
-        script { (PreEscaped(GRANT_FILTER_JS)) }
+        script { (pre_escaped(GRANT_FILTER_JS)) }
     }
 }
 

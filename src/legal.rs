@@ -44,7 +44,8 @@
 //! member's own country. `by_event` gives each line once, with the countries it applies to: most
 //! states of an EP patent lapse on the same day for the same reason, so a patent with 34 states
 //! takes a few hundred characters instead of about 4,000.
-//! Of a country's fee payments and lapses, the one published last decides; a country with neither
+//! Of a country's fee payments, lapses and reinstatements (which undo an earlier lapse and count
+//! as renewed), the one published last decides; a country with neither
 //! kind of event is not listed. `office_status` is the office's latest status event (EP STAA, US
 //! STPP and STC*), as "YYYYMMDD: text". Each such member also gets an `expiry_estimate` (see
 //! `crate::expiry`), which uses those outcomes and the family's priority chains.
@@ -177,11 +178,16 @@ const FEE_CODES: &[&str] = &["PGFP", "FPAY", "MAFP", "PLFP"];
 /// event whose text starts with "LAPSE" counts too.
 const LAPSE_CODES: &[&str] = &["PG25", "GBPC", "FP", "LAPS", "EXP"];
 
-/// A country's latest fee or lapse event, as [`crate::expiry`] reads it.
+/// Event codes of a reinstatement, which undoes the lapses published before it: PGRI (patent
+/// reinstated in an EP contracting state), US PRDP and REIN (reinstated after a late maintenance
+/// fee).
+const REINSTATED_CODES: &[&str] = &["PGRI", "PRDP", "REIN"];
+
+/// A country's latest fee, lapse or reinstatement event, as [`crate::expiry`] reads it.
 pub struct Outcome {
-    /// The latest event is a lapse (else a fee payment).
+    /// The latest event is a lapse (else a fee payment or a reinstatement).
     pub lapsed: bool,
-    /// Effective date of the lapse, or date of the payment (YYYYMMDD).
+    /// Effective date of the lapse or reinstatement, or date of the payment (YYYYMMDD).
     pub effective: String,
 }
 
@@ -289,6 +295,7 @@ fn outcomes(country: &str, events: &[Value]) -> BTreeMap<String, (Outcome, Strin
     // country -> (gazette date, effective date, text) of the latest fee payment and of the latest lapse.
     let mut fees: BTreeMap<String, (String, String, String)> = BTreeMap::new();
     let mut lapses: BTreeMap<String, (String, String, String)> = BTreeMap::new();
+    let mut reinstated: BTreeMap<String, (String, String, String)> = BTreeMap::new();
     for e in events {
         let code = e.get("code").and_then(Value::as_str).unwrap_or("");
         let details = e.get("details");
@@ -316,6 +323,12 @@ fn outcomes(country: &str, events: &[Value]) -> BTreeMap<String, (Outcome, Strin
                 None => format!("fee paid {paid}"),
             };
             keep_latest(&mut fees, at, date, paid, line);
+        } else if REINSTATED_CODES.contains(&code) {
+            let effective = detail("Effective DATE")
+                .map(str::to_string)
+                .unwrap_or_else(|| date.replace('-', ""));
+            let line = format!("reinstated {effective}");
+            keep_latest(&mut reinstated, at, date, effective, line);
         } else if LAPSE_CODES.contains(&code) || text.starts_with("LAPSE") {
             let effective = detail("Effective DATE")
                 .map(str::to_string)
@@ -333,6 +346,14 @@ fn outcomes(country: &str, events: &[Value]) -> BTreeMap<String, (Outcome, Strin
             };
             keep_latest(&mut lapses, at, date, effective, line);
         }
+    }
+    // A reinstatement cancels the lapse published before it (or with it), and stands for a
+    // payment unless a later one is known.
+    for (c, r) in reinstated {
+        if lapses.get(&c).is_some_and(|l| l.0 <= r.0) {
+            lapses.remove(&c);
+        }
+        keep_latest(&mut fees, c, r.0, r.1, r.2);
     }
     let countries: BTreeSet<String> = fees.keys().chain(lapses.keys()).cloned().collect();
     let mut out = BTreeMap::new();
@@ -428,6 +449,21 @@ mod tests {
             json!(["GB"]),
             "GBPC has no text: its date alone"
         );
+    }
+
+    #[test]
+    fn a_reinstatement_undoes_the_lapse_before_it() {
+        let mut v = json!({"members": [{"publication": "EP.1.B1", "ops:legal": [
+            ev("PG25", "2024-07-05", json!({"Ref Country Code": "FR", "Effective DATE": "20240131",
+                "Free Format Text": "LAPSE BECAUSE OF NON-PAYMENT OF DUE FEES"})),
+            ev("PGRI", "2024-11-05", json!({"Ref Country Code": "FR", "Effective DATE": "20241001"})),
+            ev("PGRI", "2023-11-05", json!({"Ref Country Code": "IT", "Effective DATE": "20231001"})),
+            ev("PG25", "2024-07-05", json!({"Ref Country Code": "IT", "Effective DATE": "20240131",
+                "Free Format Text": "LAPSE BECAUSE OF NON-PAYMENT OF DUE FEES"}))]}]});
+        summarize(&mut v);
+        let s = &v["members"][0]["status"];
+        assert_eq!((&s["renewed_in"], &s["lapsed_in"]), (&json!(["FR"]), &json!(["IT"])));
+        assert_eq!(s["by_event"]["reinstated 20241001"], json!(["FR"]));
     }
 
     #[test]

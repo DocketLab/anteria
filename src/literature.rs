@@ -1034,7 +1034,7 @@ fn parse_arxiv(xml: &str) -> Option<(Vec<Work>, Option<u64>)> {
     loop {
         match reader.read_event().ok()? {
             Event::Start(e) => {
-                let name = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                let name = e.name().as_ref().to_string();
                 if name == "entry" {
                     cur = Some(Work { sources: vec!["arxiv"], ..Default::default() });
                 }
@@ -1046,11 +1046,10 @@ fn parse_arxiv(xml: &str) -> Option<(Vec<Work>, Option<u64>)> {
             }
             Event::Empty(e) => {
                 let name = e.name();
-                if name.as_ref() == b"link" {
+                if name.as_ref() == "link" {
                     link_attr(&e, cur.as_mut());
                 }
             }
-            Event::Text(t) => text.push_str(&t.unescape().ok()?),
             Event::End(_) => {
                 let name = path.pop().unwrap_or_default();
                 let parent = path.last().map(String::as_str);
@@ -1098,7 +1097,11 @@ fn parse_arxiv(xml: &str) -> Option<(Vec<Work>, Option<u64>)> {
                 }
             }
             Event::Eof => break,
-            _ => {}
+            ev => {
+                if let Some(t) = crate::xml::text(&ev) {
+                    text.push_str(&t.ok()?);
+                }
+            }
         }
     }
     Some((works, total))
@@ -1110,10 +1113,10 @@ fn link_attr(e: &quick_xml::events::BytesStart, w: Option<&mut Work>) {
     let mut href = None;
     let mut is_pdf = false;
     for a in e.attributes().flatten() {
-        let v = a.unescape_value().map(|v| v.to_string()).unwrap_or_default();
+        let v = crate::xml::value(&a).unwrap_or_default();
         match a.key.as_ref() {
-            b"href" => href = Some(v),
-            b"title" => is_pdf = v == "pdf",
+            "href" => href = Some(v),
+            "title" => is_pdf = v == "pdf",
             _ => {}
         }
     }
@@ -1230,76 +1233,93 @@ fn tokens(q: &str) -> Vec<Token> {
     out
 }
 
+/// Parentheses nested deeper than this are dropped (SQLite's FTS5 parser gives up near 100).
+const MAX_NESTING: usize = 20;
+
 /// A query in a boolean syntax: each word or phrase made a term by `word` or `phrase` (`None`
-/// drops it), AND between terms unless an operator is given, NOT spelt `not`. Dangling operators
-/// are dropped; unbalanced parentheses fall back to the terms ANDed. `None` without any term.
+/// drops it), AND between terms unless an operator is given, AND binding tighter than OR, NOT
+/// spelt `not`. Neither syntax can exclude without something to exclude from: an excluded term
+/// follows the terms it is ANDed with (`NOT a b` is `b NOT a`), and one with none (`a OR NOT b`)
+/// is dropped. Dangling operators and empty parentheses are dropped; unbalanced or very deep
+/// parentheses are read as if there were none. `None` without any term to search for.
 fn boolean_query(
     q: &str,
     word: impl Fn(&str) -> Option<String>,
     phrase: impl Fn(&str) -> Option<String>,
     not: &str,
 ) -> Option<String> {
-    // (text, is a term)
-    let mut parts: Vec<(String, bool)> = vec![];
-    let mut want_op = false;
-    let op = |s: &str| (s.to_string(), false);
-    for t in tokens(q) {
-        let term = match t {
-            Token::Word(w) => match word(&w) {
-                Some(t) => t,
-                None => continue,
-            },
-            Token::Phrase(p) => match phrase(&p) {
-                Some(t) => t,
-                None => continue,
-            },
-            Token::Op(o) => {
-                if want_op {
-                    parts.push(op(if o == "NOT" { not } else { o }));
-                    want_op = false;
-                }
-                continue;
-            }
-            Token::Open => {
-                if want_op {
-                    parts.push(op("AND"));
-                }
-                parts.push(op("("));
-                want_op = false;
-                continue;
-            }
-            Token::Close => {
-                parts.push(op(")"));
-                want_op = true;
-                continue;
-            }
+    let mut ts = tokens(q);
+    let mut depth = Some(0usize);
+    let mut deepest = 0;
+    for t in &ts {
+        depth = match t {
+            Token::Open => depth.map(|d| d + 1),
+            Token::Close => depth.and_then(|d| d.checked_sub(1)),
+            _ => depth,
         };
-        if want_op {
-            parts.push(op("AND"));
+        deepest = deepest.max(depth.unwrap_or(0));
+    }
+    if depth != Some(0) || deepest > MAX_NESTING {
+        ts.retain(|t| !matches!(t, Token::Open | Token::Close));
+    }
+    boolean_group(&mut ts.into_iter(), &word, &phrase, not).map(|(q, _)| q)
+}
+
+/// The tokens up to the end or the closing parenthesis as one expression (see
+/// [`boolean_query`]), and whether it is more than one term, so that it needs parentheses inside
+/// another.
+fn boolean_group(
+    ts: &mut std::vec::IntoIter<Token>,
+    word: &dyn Fn(&str) -> Option<String>,
+    phrase: &dyn Fn(&str) -> Option<String>,
+    not: &str,
+) -> Option<(String, bool)> {
+    let wrap = |(e, compound): (String, bool)| if compound { format!("({e})") } else { e };
+    // Alternatives (OR) of terms ANDed together, each with whether it is excluded.
+    let mut alternatives: Vec<Vec<(bool, String)>> = vec![vec![]];
+    let (mut or, mut excluded) = (false, false);
+    while let Some(t) = ts.next() {
+        let term = match t {
+            Token::Op("OR") => {
+                or = true;
+                continue;
+            }
+            Token::Op("NOT") => {
+                excluded = true;
+                continue;
+            }
+            Token::Op(_) => continue,
+            Token::Close => break,
+            Token::Open => boolean_group(ts, word, phrase, not).map(wrap),
+            Token::Word(w) => word(&w),
+            Token::Phrase(p) => phrase(&p),
+        };
+        let excluded = std::mem::take(&mut excluded);
+        let Some(term) = term else { continue };
+        if std::mem::take(&mut or) {
+            alternatives.push(vec![]);
         }
-        parts.push((term, true));
-        want_op = true;
+        alternatives.last_mut()?.push((excluded, term));
     }
-    // A dangling operator at the end.
-    while parts.last().is_some_and(|(p, term)| !term && p != ")") {
-        parts.pop();
+    let mut out: Vec<(String, bool)> = alternatives
+        .into_iter()
+        .filter_map(|mut terms| {
+            let first = terms.iter().position(|(excluded, _)| !excluded)?;
+            terms.rotate_left(first);
+            let compound = terms.len() > 1;
+            let mut terms = terms.into_iter();
+            let mut e = terms.next()?.1;
+            for (excluded, t) in terms {
+                e.push_str(&format!(" {} {t}", if excluded { not } else { "AND" }));
+            }
+            Some((e, compound))
+        })
+        .collect();
+    match out.len() {
+        0 => None,
+        1 => out.pop(),
+        _ => Some((out.into_iter().map(wrap).collect::<Vec<_>>().join(" OR "), true)),
     }
-    let opens = parts.iter().filter(|(p, term)| !term && p == "(").count();
-    let closes = parts.iter().filter(|(p, term)| !term && p == ")").count();
-    if opens != closes || !parts.iter().any(|(_, term)| *term) {
-        // Unbalanced: fall back to the terms alone.
-        let terms: Vec<String> =
-            parts.into_iter().filter(|(_, term)| *term).map(|(p, _)| p).collect();
-        return (!terms.is_empty()).then(|| terms.join(" AND "));
-    }
-    let mut out = String::new();
-    for (i, (p, _)) in parts.iter().enumerate() {
-        if i > 0 && !out.ends_with('(') && p != ")" {
-            out.push(' ');
-        }
-        out.push_str(p);
-    }
-    Some(out)
 }
 
 /// The query in arXiv's syntax: each term in all fields (`all:`), AND between terms unless an
@@ -1335,20 +1355,25 @@ pub fn fts_query(q: &str) -> Option<String> {
     )
 }
 
-/// The words of the query without operators or quotes, for Crossref (which has none).
+/// The words of the query without operators or quotes, for Crossref (which has none); excluded
+/// terms and groups are left out.
 fn plain_words(q: &str) -> String {
     let mut words = vec![];
-    let mut skip_next = false;
+    let mut excluded = false;
+    // Depth inside an excluded group.
+    let mut skip = 0usize;
     for t in tokens(q) {
         match t {
-            Token::Op("NOT") => skip_next = true,
+            Token::Op("NOT") => excluded = true,
+            Token::Op(_) => {}
+            Token::Open if skip > 0 || std::mem::take(&mut excluded) => skip += 1,
+            Token::Open => {}
+            Token::Close => skip = skip.saturating_sub(1),
             Token::Word(w) | Token::Phrase(w) => {
-                let negated = std::mem::take(&mut skip_next);
-                if !negated {
+                if !std::mem::take(&mut excluded) && skip == 0 {
                     words.push(w);
                 }
             }
-            _ => {}
         }
     }
     words.join(" ")
@@ -1704,7 +1729,9 @@ mod tests {
             fts_query("real-time mosfet* a:b").unwrap(),
             "\"real time\" AND \"mosfet\"* AND \"a b\""
         );
-        assert_eq!(fts_query("NOT (sic trench").unwrap(), "\"sic\" AND \"trench\"");
+        // Unbalanced parentheses are read as if there were none.
+        assert_eq!(fts_query("NOT (sic trench").unwrap(), "\"trench\" NOT \"sic\"");
+        assert_eq!(fts_query("a) OR (b").unwrap(), "\"a\" OR \"b\"");
         assert_eq!(
             fts_query("\"NEAR(\" OR -- ^").as_deref(),
             Some("\"NEAR\""),
@@ -1715,7 +1742,39 @@ mod tests {
             plain_words("(SiC OR \"silicon carbide\") NOT graphene trench"),
             "SiC silicon carbide trench"
         );
+        assert_eq!(plain_words("sic NOT (graphene OR \"carbon (x)\") trench"), "sic trench");
         assert_eq!(day_before("2010-01-01"), "2009-12-31");
+    }
+
+    #[test]
+    fn exclusions_and_odd_queries_stay_valid() {
+        let q = |q: &str| arxiv_query(q).unwrap_or_default();
+        assert_eq!(q("a AND NOT b"), "all:a ANDNOT all:b", "the exclusion is not lost");
+        assert_eq!(q("NOT a b"), "all:b ANDNOT all:a");
+        assert_eq!(q("a OR NOT b"), "all:a", "an alternative that only excludes finds nothing");
+        assert_eq!(q("a b OR c"), "(all:a AND all:b) OR all:c");
+        assert_eq!(q("a () (OR) (((b)))"), "all:a AND all:b");
+        assert_eq!(q("NOT a"), "");
+        // Whatever is typed, SQLite accepts the expression.
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE VIRTUAL TABLE t USING fts5(x)").unwrap();
+        let deep = format!("{}z{}", "(a ".repeat(90), ")".repeat(90));
+        for text in [
+            "a AND NOT b",
+            "NOT a b",
+            "a OR NOT b",
+            "a () b",
+            "(a OR) AND (NOT b c)",
+            ")a(",
+            "a NOT (b OR (c NOT d))",
+            "a NOT ^ b",
+            "\"a (b\" OR c*",
+            &deep,
+        ] {
+            let f = fts_query(text).unwrap();
+            let n = c.query_row("SELECT count(*) FROM t WHERE t MATCH ?1", [&f], |r| r.get(0));
+            assert_eq!(n, Ok(0i64), "{text}: {f}");
+        }
     }
 
     #[test]

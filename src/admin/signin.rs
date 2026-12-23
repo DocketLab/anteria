@@ -17,7 +17,7 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
     Form,
 };
-use maud::{html, Markup};
+use maud::{html, Html as Markup};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -29,6 +29,37 @@ const MFA_COOKIE: &str = "anteria_mfa";
 const MFA_WAIT: Duration = Duration::from_secs(300);
 /// Wrong codes allowed for one password sign-in before it must start again.
 const MFA_TRIES: u32 = 5;
+
+/// Cookie of a browser that has signed in to an account (see [`known_browser`]).
+const BROWSER_COOKIE: &str = "anteria_browser";
+/// How long a browser is remembered after a sign-in.
+const BROWSER_TTL: i64 = 180 * 86_400;
+
+/// The cookie that makes this browser known to account `a`: the account, the time and a random
+/// name, sealed with the master key.
+fn browser_cookie(state: &AppState, a: &SignIn) -> Option<HeaderValue> {
+    let text = format!("{}:{}:{}", a.id, crate::db::now(), random_token());
+    let sealed = state.cipher.seal(BROWSER_COOKIE, text.as_bytes()).ok()?;
+    let secure = if state.config.cookie_secure { "; Secure" } else { "" };
+    HeaderValue::from_str(&format!(
+        "{BROWSER_COOKIE}={sealed}; Path=/admin/login; HttpOnly; SameSite=Strict; Max-Age={BROWSER_TTL}{secure}"
+    ))
+    .ok()
+}
+
+/// Under which name failed sign-ins to account `a` from this browser are counted, when the
+/// browser has signed in to it before: its own, so that someone failing on purpose under the
+/// account's name does not keep its owner out. The cookie gives nothing else: the password and
+/// the code are asked as ever, and its holder's guesses are slowed down like any other.
+fn known_browser(state: &AppState, headers: &HeaderMap, a: &SignIn) -> Option<String> {
+    let sealed = super::cookie(headers, BROWSER_COOKIE)?;
+    let text = String::from_utf8(state.cipher.open(BROWSER_COOKIE, &sealed).ok()?).ok()?;
+    let mut parts = text.splitn(3, ':');
+    let id: i64 = parts.next()?.parse().ok()?;
+    let since: i64 = parts.next()?.parse().ok()?;
+    let name = parts.next()?;
+    (id == a.id && crate::db::now() - since < BROWSER_TTL).then(|| format!("browser {name}"))
+}
 
 /// Whether `name` is the account whose password `ANTERIA_ADMIN_PASSWORD` sets.
 fn password_in_config(state: &AppState, name: &str) -> bool {
@@ -88,7 +119,7 @@ async fn start_session(state: &AppState, a: &SignIn, first: bool) -> Response {
             "anteria_mfa=; Path=/admin/login; HttpOnly; SameSite=Strict; Max-Age=0",
         ),
     );
-    resp
+    with_cookie(resp, browser_cookie(state, a))
 }
 
 // ----- sign-in ----------------------------------------------------------------
@@ -126,14 +157,21 @@ fn too_many(wait: Duration) -> Response {
 pub(super) async fn login_submit(
     State(state): State<Arc<AppState>>,
     Client(client): Client,
+    headers: HeaderMap,
     Form(f): Form<LoginForm>,
 ) -> Response {
-    if let Some(wait) = state.sessions.sign_in_wait(&f.username, client) {
-        return too_many(wait);
-    }
     let stored = match state.db.sign_in_by_name(f.username.trim().to_string()).await {
         Ok(a) => a,
         Err(e) => return internal(e),
+    };
+    // Counted before the password is checked, so that guesses sent at once are throttled too.
+    let counted_as = stored
+        .as_ref()
+        .and_then(|a| known_browser(&state, &headers, a))
+        .unwrap_or_else(|| f.username.clone());
+    let attempt = match state.sessions.sign_in_begin(&counted_as, client) {
+        Ok(a) => a,
+        Err(wait) => return too_many(wait),
     };
     let (hash, pw) = (stored.as_ref().and_then(|a| a.password_hash.clone()), f.password.clone());
     let permit = state.sessions.hashing_permit().await;
@@ -151,16 +189,22 @@ pub(super) async fn login_submit(
     // A disabled account is refused like a wrong password, after the same check.
     let Some(a) = stored.filter(|a| ok && a.enabled) else {
         tracing::warn!(username = %f.username.escape_debug(), client = ?client, "failed login");
-        state.sessions.sign_in_failed(&f.username, client);
         // Slow down guessing.
         tokio::time::sleep(Duration::from_secs(1)).await;
         return (StatusCode::UNAUTHORIZED, page(views::login(Some("Wrong username or password."))))
             .into_response();
     };
+    state.sessions.sign_in_right(attempt);
     if a.mfa.is_none() {
-        state.sessions.sign_in_succeeded(&a.name);
+        state.sessions.sign_in_succeeded(&counted_as);
         return start_session(&state, &a, false).await;
     }
+    ask_code(&state, &a)
+}
+
+/// Keep the sign-in to `a`, whose password is accepted, waiting for its two-factor code, and send
+/// the browser to the code form.
+fn ask_code(state: &AppState, a: &SignIn) -> Response {
     let token = random_token();
     {
         let mut pending = state.sessions.pending.lock().unwrap_or_else(|e| e.into_inner());
@@ -257,7 +301,8 @@ pub(super) async fn mfa_submit(
     };
     // Counted with wrong passwords: a fresh login gives a fresh pending token, so the tries per
     // token alone would not limit guessing.
-    if let Some(wait) = state.sessions.sign_in_wait(&a.name, client) {
+    let counted_as = known_browser(&state, &headers, &a).unwrap_or_else(|| a.name.clone());
+    if let Some(wait) = state.sessions.sign_in_wait(&counted_as, client) {
         return too_many(wait);
     }
     let step = account::totp_check(&secret, &f.code, crate::db::now(), a.totp_step);
@@ -271,11 +316,11 @@ pub(super) async fn mfa_submit(
     };
     if matched {
         state.sessions.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&token);
-        state.sessions.sign_in_succeeded(&a.name);
+        state.sessions.sign_in_succeeded(&counted_as);
         return start_session(&state, &a, false).await;
     }
     tracing::warn!(username = %a.name.escape_debug(), client = ?client, "wrong two-factor code at login");
-    state.sessions.sign_in_failed(&a.name, client);
+    state.sessions.sign_in_failed(&counted_as, client);
     tokio::time::sleep(Duration::from_secs(1)).await;
     let out_of_tries = {
         let mut pending = state.sessions.pending.lock().unwrap_or_else(|e| e.into_inner());
@@ -485,6 +530,21 @@ pub(super) async fn account_page(
     Signed(s): Signed,
 ) -> Response {
     account_view_for(&state, &s, None, None, StatusCode::OK).await
+}
+
+/// Whether the `current` field of `form` is the signed-in account's password, asked before an
+/// admin does what would let a stolen session take an account over: a setup link, two-factor
+/// sign-in turned off, a new admin. `Err` as for [`check_current`].
+pub(super) async fn confirmed(
+    state: &AppState,
+    s: &Session,
+    form: &HashMap<String, String>,
+) -> Result<bool, Response> {
+    let current = form.get("current").map(String::as_str).unwrap_or("");
+    if current.is_empty() {
+        return Ok(false);
+    }
+    Ok(check_current(state, s, current).await?.is_some())
 }
 
 /// The signed-in account, if `current` is its password (`Ok(None)` if not). After
@@ -838,7 +898,8 @@ pub(super) async fn welcome_page(
     }
 }
 
-/// `POST /admin/welcome/{token}`: set the password and use up the link.
+/// `POST /admin/welcome/{token}`: set the password and use up the link. The link stands for the
+/// password only: an account with two-factor sign-in still gives its code.
 pub(super) async fn welcome_submit(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(token): axum::extract::Path<String>,
@@ -881,6 +942,7 @@ pub(super) async fn welcome_submit(
     let _ =
         state.db.audit(&u.name, "set password from setup link", Some(u.name.clone()), None).await;
     match state.db.sign_in_by_id(u.id).await {
+        Ok(Some(a)) if a.mfa.is_some() => ask_code(&state, &a),
         Ok(Some(a)) => start_session(&state, &a, true).await,
         Ok(None) => Redirect::to("/admin/login").into_response(),
         Err(e) => internal(e),
@@ -942,13 +1004,16 @@ pub(super) async fn key_to_passphrase(
         .await;
     }
     let cipher = state.cipher.clone();
+    let passphrase = pp.clone();
     let wrapped = match tokio::task::spawn_blocking(move || WrappedKey::wrap(&cipher, &pp)).await {
         Ok(Ok(w)) => w,
         Ok(Err(e)) => return internal(e),
         Err(e) => return internal(e.into()),
     };
     // The sealed copy must read back before the file goes.
-    if let Err(e) = secrets::save_wrapped_key(&state.db, &wrapped).await {
+    if let Err(e) =
+        secrets::save_wrapped_key_checked(&state.db, wrapped, &state.cipher, passphrase).await
+    {
         return internal(e);
     }
     let source = state.key_source.lock().unwrap_or_else(|e| e.into_inner()).clone();

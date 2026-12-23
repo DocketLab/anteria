@@ -4,8 +4,8 @@
 //! # Kinds
 //!
 //! - **Query watch:** new publications matching a CQL query. Each run searches
-//!   `(<query>) and pd>=<from>`, where `<from>` is 14 days before the last run (30 days before the
-//!   first one), because OPS loads publications days to weeks after they appear. Publications seen
+//!   `(<query>) and pd>=<from>`, where `<from>` is 14 days before the last run that ended without
+//!   an error (30 days before the first one), because OPS loads publications days to weeks after they appear. Publications seen
 //!   in the last [`KEEP_SEEN_DAYS`] are remembered, so a publication is reported once. A run reads at
 //!   most [`MAX_PAGES`] pages of 100 (one search request each, the scarcest OPS quota); `last_note`
 //!   says when there were more. As in `published_search`, OPS returns one publication per simple
@@ -161,7 +161,7 @@ pub fn spawn(state: Arc<AppState>) {
 }
 
 /// Run watch `id` once and save the outcome.
-async fn run(state: &Arc<AppState>, id: i64) {
+pub(crate) async fn run(state: &Arc<AppState>, id: i64) {
     let w = match state.db.watch(id).await {
         Ok(Some(w)) => w,
         Ok(None) => return,
@@ -225,7 +225,10 @@ async fn run(state: &Arc<AppState>, id: i64) {
         tracing::error!(watch = id, "saving watch run failed: {e:#}");
     }
     match error {
-        Some(e) => tracing::warn!(watch = id, requests, "watch run: {e}"),
+        // The reason can name what is watched: it is on the Watches page, not in the log.
+        Some(_) => {
+            tracing::warn!(watch = id, requests, "watch run failed, in part or whole: see Watches")
+        }
         None => tracing::info!(watch = id, requests, changes, "watch run done"),
     }
 }
@@ -315,11 +318,7 @@ impl Runner<'_> {
         let old: Value =
             w.snapshot.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or(Value::Null);
         let baseline = old.is_null();
-        let from_ts = match w.last_run_at {
-            Some(t) if !baseline => t - LAG_DAYS * DAY,
-            _ => now - FIRST_LOOKBACK_DAYS * DAY,
-        };
-        let from = ymd(from_ts);
+        let from = ymd(search_from(w, baseline, now));
         let q = format!("({query}) and pd>={from}");
         let opts = crate::biblio::Options {
             omit_citations: true,
@@ -351,8 +350,9 @@ impl Runner<'_> {
                 }
             }
         }
-        if error.is_some() && records.is_empty() {
-            // Nothing read: keep the snapshot as it was, so the next run looks back far enough.
+        if error.is_some() && (records.is_empty() || baseline) {
+            // Nothing read, or only part of the baseline (the rest would be reported as new next
+            // time): keep the snapshot as it was.
             return Err(error.unwrap_or_default());
         }
         let mut seen: BTreeMap<String, String> = old["seen"]
@@ -390,7 +390,8 @@ impl Runner<'_> {
                 changes.push(c);
             }
         }
-        let keep_from = ymd(now - KEEP_SEEN_DAYS * DAY);
+        // Never less than what this run searched: after an error, the next one searches it again.
+        let keep_from = ymd(now - KEEP_SEEN_DAYS * DAY).min(from.clone());
         seen.retain(|_, d| d.is_empty() || *d >= keep_from);
         let read = records.len() as u64;
         let note = if baseline {
@@ -460,6 +461,15 @@ impl Runner<'_> {
         let mut snapshot = json!({ "numbers": snap });
         strip_events(&mut snapshot);
         Ok(Outcome { snapshot, changes, error, note })
+    }
+}
+
+/// The publication date a query watch's run at `now` searches from. Counted from the last run that
+/// ended without an error, not from the last one: a failed or skipped run read nothing, or not all.
+fn search_from(w: &WatchRow, baseline: bool, now: i64) -> i64 {
+    match w.complete_at.or(w.last_run_at) {
+        Some(t) if !baseline => t - LAG_DAYS * DAY,
+        _ => now - FIRST_LOOKBACK_DAYS * DAY,
     }
 }
 

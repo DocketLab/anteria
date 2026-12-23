@@ -11,7 +11,7 @@ use axum::{
     routing::get,
     Router,
 };
-use maud::{html, Markup};
+use maud::{html, Html as Markup};
 
 /// The logo, blue on transparent, for light backgrounds.
 const LOGO: &[u8] = include_bytes!("../../assets/brand/logo.png");

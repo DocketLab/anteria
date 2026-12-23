@@ -116,7 +116,7 @@ pub fn schema(tool: &str) -> Option<Value> {
             ("family_id", "INPADOC family id."),
             ("total", "Members."),
             ("granted_as", "The granted publications of the asked number's own application."),
-            ("summary", "Member count, applications, granted_in (countries with a B, or German C, publication), members per country and kind, utility_models_in."),
+            ("summary", "Member count, applications, granted_in (countries with a granted patent), members per country and kind, utility_models_in."),
             ("priorities", "The family's priorities with their dates."),
             ("members", "[{publication, publication_date, application, family_id, representative, priorities}], with 'include': biblio and/or legal, status and expiry_estimate."),
             ("results", "With 'numbers': [{number, family_id, granted_as, summary, priorities}] or {number, same_family_as}."),

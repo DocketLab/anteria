@@ -17,14 +17,14 @@ data-encoding = "2"
 futures-util = { version = "0.3", default-features = false }
 hex = "0.4"
 hmac = "0.12"
-maud = "0.26"
+maud = "0.28"
 percent-encoding = "2"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
-quick-xml = "0.37"
+quick-xml = "0.42"
 rand = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "http2"] }
 rmcp = { version = "3.12.0", default-features = false, features = ["server", "transport-streamable-http-server"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1 = "0.10"
@@ -34,7 +34,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal
 tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 http-body-util = "0.1"

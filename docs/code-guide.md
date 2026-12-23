@@ -107,6 +107,7 @@ cargo doc --no-deps --document-private-items --open
 | `websearch.rs` | Brave Search | `web_search`. |
 | `online.rs` | Internet Archive, Common Crawl, Software Heritage | `date_online_content`. |
 | `http.rs` | all | Reads answers in chunks, with a size ceiling per source. |
+| `xml.rs` | all XML | The text of XML events (references, CDATA), for every reader of XML answers. |
 | `health.rs` | all | Last success and failure of each service, for the Services page. |
 | `contact.rs` | OpenAlex, Crossref | The contact email some services ask for. |
 | `trust.rs` | all | The admin's "trusted" mark on a service. |
@@ -165,7 +166,8 @@ A `tools/call` request goes through these steps, in this order:
 3. **`mcp::call_tool`** counts the call as running and refuses a tool the user may not call
    (`Outcome::Denied`). It checks the daily limits of the account and of the token
    (`Outcome::Limited`), then waits in the per-minute line (`RateLimiter::acquire`) for at most
-   `ops::max_hold()`.
+   `ops::max_hold()`. From there on the call counts: one whose client goes away is logged as an
+   error by the `Unfinished` guard.
 4. **`tools::call`** checks the arguments (unknown names are refused) and resolves the response
    size. It then answers locally (`continue_result`, `read_guide`, `cpc_title_search`), hands
    the call to a module (`portfolio`, `watch`, `online`, `literature`, `websearch`, batch

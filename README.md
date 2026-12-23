@@ -335,7 +335,7 @@ server (tools on, services with keys)  ⊇  account ceiling  ⊇  token
 | Tools | account, token | Tools off for the server are greyed out |
 | Outside services | account, token | A tool whose only service is out of reach is hidden |
 | Calls per minute | account, token | Over-limit calls wait their turn (up to 30 s, or 65 s when the client gets progress messages) before being refused |
-| Calls per day, data per day | account, token | Reset at 00:00 UTC; empty means no limit |
+| Calls per day, data per day | account, token | Reset at 00:00 UTC; empty means no limit. Each search of a portfolio job counts as a call |
 | Largest response | account, token | Never above the server's ceiling |
 
 ### Tokens
@@ -357,7 +357,7 @@ Everyone manages their own tokens: one per client or script, each with only what
 | **Source keys** | Encrypted with AES-256-GCM in the database, never shown again after saving |
 | **Master key** | Either in a key file / environment variable, or sealed in the database with a passphrase (Argon2id). With a passphrase, the server starts **locked** and must be unlocked in `/admin` after each restart |
 | **Token keys** | Shown once; only the SHA-256 hash is stored |
-| **Sign-in** | Passwords hashed with Argon2; optional or required two-factor sign-in; failed attempts slowed per account and per address |
+| **Sign-in** | Passwords hashed with Argon2; optional or required two-factor sign-in; failed attempts slowed per account and per address, apart for browsers that have signed in before; an admin's password is asked again before a setup link, two-factor off or new admin rights |
 | **MCP auth** | `Authorization: Bearer <key>`; no OAuth. `Origin` checked against `ANTERIA_ALLOWED_ORIGINS` |
 | **Query privacy** | The OPS query log is off by default, because queries reveal what people research |
 

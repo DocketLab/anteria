@@ -32,7 +32,7 @@
 //! family's `priorities`. A claim OPS marks as not active is listed in `inactive_priorities`.
 //! `summary.by_country` counts the members per country and kind code (in most offices a B kind
 //! is a granted patent and an A kind an application). `summary.granted_in` lists the countries
-//! with a granted patent among the members (a B kind, or a C kind in Germany), so a client need
+//! with a granted patent among the members (see [`is_grant`]), so a client need
 //! not read kind codes office by office; it says nothing of whether the patent is still in force.
 //! `summary.utility_models_in` lists the countries with a utility model (U or Y kind), when any. The member list is always an array, and a
 //! member's biblio record (`exchange-document`) and legal events (`ops:legal`) are kept beside
@@ -147,7 +147,7 @@ pub fn filings(members: &[Value]) -> Vec<Filing> {
         .collect()
 }
 
-/// The granted publications (B kind, or C in Germany) filed under the same application as the
+/// The granted publications (see [`is_grant`]) filed under the same application as the
 /// publication `asked` (with or without kind code, docdb or epodoc), in member order: e.g.
 /// EP.3346425.B1 for EP3346425A1. Empty when `asked` is not a member or its application has no
 /// grant yet.
@@ -232,10 +232,18 @@ pub fn flatten(v: &mut Value, legal: bool) {
 }
 
 /// A kind code of a granted patent: B in nearly every office (US B1/B2, EP B1, CN B, JP B2, KR B1,
-/// FR B1, …), and C in Germany, where patents granted before 2004 were published as C1/C2.
-/// Whether the patent is still in force is not known from the kind code (see the `legal` tool).
+/// FR B1, …); C in those that publish or published grants as C (CA C, RU C1/C2, DE C1/C2 before
+/// 2004, CN C before 2010, UA C2, SE C, …), but not WO C (a corrected application) or US C (a
+/// reexamination certificate); and US A, the kind of US grants until 2001, when applications were
+/// not published. Whether the patent is still in force is not known from the kind code (see the
+/// `legal` tool).
 pub fn is_grant(country: &str, kind: &str) -> bool {
-    kind.starts_with('B') || (country == "DE" && kind.starts_with('C'))
+    match kind.as_bytes().first() {
+        Some(b'B') => true,
+        Some(b'C') => !matches!(country, "WO" | "US"),
+        Some(b'A') => country == "US" && kind == "A",
+        _ => false,
+    }
 }
 
 /// A kind code of a utility model (CN U, DE U1, JP U, older CN/JP Y), which is not a patent.
@@ -417,6 +425,15 @@ mod tests {
         let s = &v["ops:patent-family"]["summary"];
         assert_eq!(s["granted_in"], json!(["CN", "DE", "US"]));
         assert_eq!(s["utility_models_in"], json!(["CN"]));
+        // C kinds are grants in most offices that use them, and so is US A; not WO C nor US C.
+        let mut v = json!({"ops:patent-family": {"ops:family-member": [
+            member("CA", "2345678", "C", "1", false), member("RU", "2412345", "C2", "2", false),
+            member("US", "5948554", "A", "3", false), member("WO", "2001012345", "C1", "4", false),
+            member("AU", "200012345", "A", "5", false)]}});
+        compact(&mut v);
+        let s = &v["ops:patent-family"]["summary"];
+        assert_eq!(s["granted_in"], json!(["CA", "RU", "US"]));
+        assert!(!is_grant("US", "C1") && !is_grant("US", "A1") && !is_grant("EP", "A"));
         // No grant yet: an empty list, and no utility-model entry.
         let mut v = json!({"ops:patent-family": {"ops:family-member": [member("EP", "1", "A1", "2", false)]}});
         compact(&mut v);

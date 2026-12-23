@@ -28,7 +28,7 @@ use axum::{
     routing::{get, post},
     Form, Router,
 };
-use maud::Markup;
+use maud::Html as Markup;
 use overrides::{Prompts, Skills};
 use serde::Deserialize;
 
@@ -280,6 +280,40 @@ struct Failures {
     clients: HashMap<IpAddr, Backoff>,
 }
 
+impl Failures {
+    /// See [`Sessions::sign_in_wait`].
+    fn wait(&self, name: &str, client: Option<IpAddr>) -> Option<Duration> {
+        let now = Instant::now();
+        let account = self.accounts.get(&failure_key(name)).and_then(|b| b.wait(now));
+        let client = client.and_then(|c| self.clients.get(&c)).and_then(|b| b.wait(now));
+        account.max(client)
+    }
+
+    /// One more failure for account `name` and for `client`.
+    fn fail(&mut self, name: &str, client: Option<IpAddr>) {
+        let now = Instant::now();
+        self.accounts.retain(|_, b| now.duration_since(b.last) < FORGET_FAILURES);
+        self.clients.retain(|_, b| now.duration_since(b.last) < FORGET_FAILURES);
+        let fresh = || Backoff { count: 0, until: None, last: now };
+        self.accounts.entry(failure_key(name)).or_insert_with(fresh).fail(FREE_FAILURES, now);
+        if let Some(c) = client {
+            self.clients.entry(c).or_insert_with(fresh).fail(FREE_CLIENT_FAILURES, now);
+        }
+    }
+}
+
+/// A password sign-in counted by [`Sessions::sign_in_begin`] and not yet checked.
+pub(crate) struct Attempt {
+    /// The account name, as failures are counted.
+    name: String,
+    /// The client's address, if known.
+    client: Option<IpAddr>,
+    /// The account's refusal after this attempt was counted.
+    account: Option<Instant>,
+    /// The client's refusal after this attempt was counted.
+    client_until: Option<Instant>,
+}
+
 /// Failures of one account name or one client since its last success.
 struct Backoff {
     /// Failures since the last success.
@@ -312,6 +346,14 @@ impl Backoff {
             self.until = Some(now + wait);
         }
     }
+
+    /// Undo a [`Backoff::fail`] that left the refusal at `until`; a later one stays.
+    fn take_back(&mut self, until: Option<Instant>) {
+        self.count = self.count.saturating_sub(1);
+        if self.until == until {
+            self.until = None;
+        }
+    }
 }
 
 /// Failures of an account name allowed before its sign-ins are refused for a while.
@@ -334,24 +376,42 @@ impl Sessions {
     /// How long sign-ins to account `name` from `client` are refused after repeated failures, if
     /// they are now.
     pub(crate) fn sign_in_wait(&self, name: &str, client: Option<IpAddr>) -> Option<Duration> {
-        let f = self.failures.lock().unwrap_or_else(|e| e.into_inner());
-        let now = Instant::now();
-        let account = f.accounts.get(&failure_key(name)).and_then(|b| b.wait(now));
-        let client = client.and_then(|c| f.clients.get(&c)).and_then(|b| b.wait(now));
-        account.max(client)
+        self.failures.lock().unwrap_or_else(|e| e.into_inner()).wait(name, client)
     }
 
-    /// Counts a wrong password or two-factor code for account `name` from `client`.
-    pub(crate) fn sign_in_failed(&self, name: &str, client: Option<IpAddr>) {
+    /// Counts a password sign-in to `name` from `client` as failed before it is checked, unless
+    /// sign-ins are refused now (`Err`: for how long). Counted first and in one step, so that
+    /// guesses sent at once cannot all pass before the first is found wrong. A right password
+    /// gives the count back with [`Sessions::sign_in_right`].
+    pub(crate) fn sign_in_begin(
+        &self,
+        name: &str,
+        client: Option<IpAddr>,
+    ) -> Result<Attempt, Duration> {
         let mut f = self.failures.lock().unwrap_or_else(|e| e.into_inner());
-        let now = Instant::now();
-        f.accounts.retain(|_, b| now.duration_since(b.last) < FORGET_FAILURES);
-        f.clients.retain(|_, b| now.duration_since(b.last) < FORGET_FAILURES);
-        let fresh = || Backoff { count: 0, until: None, last: now };
-        f.accounts.entry(failure_key(name)).or_insert_with(fresh).fail(FREE_FAILURES, now);
-        if let Some(c) = client {
-            f.clients.entry(c).or_insert_with(fresh).fail(FREE_CLIENT_FAILURES, now);
+        if let Some(wait) = f.wait(name, client) {
+            return Err(wait);
         }
+        f.fail(name, client);
+        let account = f.accounts.get(&failure_key(name)).and_then(|b| b.until);
+        let client_until = client.and_then(|c| f.clients.get(&c)).and_then(|b| b.until);
+        Ok(Attempt { name: failure_key(name), client, account, client_until })
+    }
+
+    /// The password of `attempt` was right: takes back its count, and the wait it set.
+    pub(crate) fn sign_in_right(&self, attempt: Attempt) {
+        let mut f = self.failures.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(b) = f.accounts.get_mut(&attempt.name) {
+            b.take_back(attempt.account);
+        }
+        if let Some(b) = attempt.client.and_then(|c| f.clients.get_mut(&c)) {
+            b.take_back(attempt.client_until);
+        }
+    }
+
+    /// Counts a wrong two-factor code for account `name` from `client`.
+    pub(crate) fn sign_in_failed(&self, name: &str, client: Option<IpAddr>) {
+        self.failures.lock().unwrap_or_else(|e| e.into_inner()).fail(name, client);
     }
 
     /// A complete sign-in: the account's count starts again. The client's does not, or a client
@@ -399,6 +459,13 @@ fn random_token() -> String {
 }
 
 impl Sessions {
+    /// A session for account `a`: its id and form token.
+    #[cfg(test)]
+    pub(crate) fn create_for_test(&self, a: &db::SignIn) -> (String, String) {
+        let (id, s) = self.create(a, false);
+        (id, s.csrf)
+    }
+
     /// Start a session for account `a`: its id and the session.
     fn create(&self, a: &db::SignIn, password_in_config: bool) -> (String, Session) {
         let id = random_token();
@@ -1396,6 +1463,17 @@ async fn user_create(
         Ok(false) => {}
         Err(e) => return internal(e),
     }
+    if fields.is_admin {
+        match signin::confirmed(&state, &s, &form).await {
+            Ok(true) => {}
+            Ok(false) => {
+                let errors = vec![NOT_CONFIRMED.to_string()];
+                return (StatusCode::UNPROCESSABLE_ENTITY, page(views::user_new(&s, &f, &errors)))
+                    .into_response();
+            }
+            Err(r) => return r,
+        }
+    }
     let id = match state.db.create_user(fields.clone()).await {
         Ok(id) => id,
         Err(e) => return internal(e),
@@ -1437,6 +1515,14 @@ async fn setup_link_page(
     }
 }
 
+/// Back to account `id`, whose change asked for the admin's own password and did not get it.
+fn not_confirmed(id: i64) -> Response {
+    Redirect::to(&format!("/admin/users/{id}?err={}", urlencode(NOT_CONFIRMED))).into_response()
+}
+
+/// The error when the admin's own password is missing or wrong.
+const NOT_CONFIRMED: &str = "Not done: enter your own current password to confirm.";
+
 /// A new setup link for an account (its password, if any, stays until the link is used).
 async fn user_setup_link(
     State(state): State<Arc<AppState>>,
@@ -1452,6 +1538,11 @@ async fn user_setup_link(
         Ok(u) => u,
         Err(r) => return r,
     };
+    match signin::confirmed(&state, &s, &form).await {
+        Ok(true) => {}
+        Ok(false) => return not_confirmed(id),
+        Err(r) => return r,
+    }
     let _ = state.db.audit(&s.username, "new setup link", Some(user.name.clone()), None).await;
     setup_link_page(&state, &s, id, &headers, false).await
 }
@@ -1470,6 +1561,11 @@ async fn user_mfa_off(
         Ok(u) => u,
         Err(r) => return r,
     };
+    match signin::confirmed(&state, &s, &form).await {
+        Ok(true) => {}
+        Ok(false) => return not_confirmed(id),
+        Err(r) => return r,
+    }
     if let Err(e) = state.db.set_mfa(id, None).await {
         return internal(e);
     }
@@ -1667,6 +1763,16 @@ async fn user_update(
     }
     if let Err(r) = last_admin_guard(&state, &s, &user, fields.is_admin && fields.enabled).await {
         return r;
+    }
+    if fields.is_admin && !user.is_admin {
+        match signin::confirmed(&state, &s, &form).await {
+            Ok(true) => {}
+            Ok(false) => {
+                let errors = vec![NOT_CONFIRMED.to_string()];
+                return render_user(&state, &s, &user, &f, &errors, None).await;
+            }
+            Err(r) => return r,
+        }
     }
     let change = describe_changes(&user, &fields);
     if let Err(e) = state.db.update_user(id, fields.clone()).await {
@@ -2786,6 +2892,28 @@ mod tests {
         for _ in 0..RECHECK_TRIES {
             assert!(s.recheck_begin(1), "the right password reset the count");
         }
+    }
+
+    #[test]
+    fn a_right_password_gives_its_count_back() {
+        let s = Sessions::default();
+        let c: IpAddr = "192.0.2.1".parse().unwrap();
+        // Right passwords from one address, however many, never add up to a refusal.
+        for _ in 0..3 * FREE_CLIENT_FAILURES {
+            let a = s.sign_in_begin("alice", Some(c)).expect("not refused");
+            s.sign_in_right(a);
+        }
+        // After the free failures, a right password also takes back the wait it started, so that
+        // the two-factor code that follows is not refused.
+        for _ in 0..FREE_FAILURES {
+            s.sign_in_begin("alice", Some(c)).expect("free");
+        }
+        let a = s.sign_in_begin("alice", Some(c)).expect("no wait yet");
+        assert!(s.sign_in_begin("alice", Some(c)).is_err(), "counted while it is checked");
+        s.sign_in_right(a);
+        assert!(s.sign_in_wait("alice", Some(c)).is_none());
+        // The failures before it still count.
+        assert!(s.sign_in_begin("alice", None).is_ok() && s.sign_in_begin("alice", None).is_err());
     }
 
     #[test]

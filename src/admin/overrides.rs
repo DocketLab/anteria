@@ -14,7 +14,7 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
     Form,
 };
-use maud::Markup;
+use maud::Html as Markup;
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;

@@ -16,9 +16,11 @@
 //! ```
 //!
 //! - **`date`, `rule`:** 20 years from the filing date that starts the term. That is the member's
-//!   own filing date (an EP divisional already carries its parent's date in DOCDB), or the
-//!   international filing date of the PCT application it entered from (a priority of kind `W`,
-//!   active or not). A US application's term runs from the earliest US non-provisional or PCT
+//!   own filing date (an EP divisional already carries its parent's date in DOCDB, and an EP
+//!   application from a PCT the international filing date), or, where DOCDB gives the date of
+//!   entry into the national phase, the international filing date of the PCT application it
+//!   entered from: the latest priority of kind `W`, active or not. An earlier `W` is a PCT whose
+//!   priority was claimed, which does not start the term. A US application's term runs from the earliest US non-provisional or PCT
 //!   application it continues or divides from (35 U.S.C. 154(a)(2)): DOCDB lists those parents as
 //!   priorities, mostly marked inactive, and the chain is followed through the family's members.
 //!   A US application filed before 8 June 1995 gets the longer of 17 years from grant and 20 from
@@ -83,7 +85,7 @@ impl Family {
             if let (Some(pub_no), Some(pub_date)) =
                 (m["publication"].as_str(), m["publication_date"].as_str())
             {
-                if is_grant_publication(pub_no, pub_date) {
+                if is_grant_publication(pub_no) {
                     let g = f.grants.entry(app.to_string()).or_insert_with(|| pub_date.to_string());
                     if pub_date < g.as_str() {
                         *g = pub_date.to_string();
@@ -100,8 +102,9 @@ impl Family {
     }
 
     /// [`Family::start`], with `seen` the applications already visited, so that a loop of parents in
-    /// OPS data cannot recurse forever. A PCT parent's international filing date counts for every
-    /// country; a US continuation's term starts at its earliest US parent's filing.
+    /// OPS data cannot recurse forever. The PCT application entered from counts for every country
+    /// (see [`Family::entered_from`]); a US continuation's term starts at its earliest US
+    /// parent's filing.
     fn start_from(
         &self,
         app: &str,
@@ -117,14 +120,13 @@ impl Family {
                 best = Some((date, from));
             }
         };
+        if let Some((n, d)) = self.entered_from(app) {
+            consider(d.clone(), Start::Pct(n.clone()));
+        }
         for p in self.parents.get(app).into_iter().flatten() {
             let (pc, kind) =
                 (p.split('.').next().unwrap_or(""), p.rsplit('.').next().unwrap_or(""));
-            if kind == "W" {
-                if let Some(d) = self.dates.get(p) {
-                    consider(d.clone(), Start::Pct(p.clone()));
-                }
-            } else if country == "US" && pc == "US" && kind == "A" {
+            if country == "US" && pc == "US" && kind == "A" {
                 if let Some((d, from)) = self.start_from(p, "US", seen) {
                     let from = if from == Start::Own { Start::Parent(p.clone()) } else { from };
                     consider(d, from);
@@ -132,6 +134,27 @@ impl Family {
             }
         }
         best
+    }
+
+    /// The PCT application `app` entered the national phase from, with its international filing
+    /// date, when `app`'s own date is not that date already.
+    ///
+    /// DOCDB lists as `W` priorities both that PCT and any PCT whose priority it claims (a PCT
+    /// may claim the priority of an earlier one, filed up to a year before). The one entered from
+    /// is the latest of them. An EP application always carries the international filing date, so a
+    /// `W` of an earlier date is a priority: it is not looked for.
+    fn entered_from(&self, app: &str) -> Option<(&String, &String)> {
+        if app.starts_with("EP.") {
+            return None;
+        }
+        let own = self.dates.get(app);
+        self.parents
+            .get(app)?
+            .iter()
+            .filter(|p| p.ends_with(".W"))
+            .filter_map(|p| self.dates.get(p).map(|d| (p, d)))
+            .filter(|(_, d)| own.is_none_or(|o| *d <= o))
+            .max_by_key(|(_, d)| *d)
     }
 }
 
@@ -146,14 +169,13 @@ enum Start {
     Parent(String),
 }
 
-/// A grant: a B kind (C in Germany, see `crate::family::is_grant`), or a US kind A published
-/// before 15 March 2001, when US grants had kind A and applications were not published.
-fn is_grant_publication(publication: &str, date: &str) -> bool {
+/// Whether a docdb publication number is that of a grant (see `crate::family::is_grant`).
+fn is_grant_publication(publication: &str) -> bool {
     let mut parts = publication.split('.');
     let (Some(c), Some(_), Some(k)) = (parts.next(), parts.next(), parts.next()) else {
         return false;
     };
-    crate::family::is_grant(c, k) || (c == "US" && k == "A" && date < "20010315")
+    crate::family::is_grant(c, k)
 }
 
 /// No term to estimate: utility models (U, Y), designs (S), SPC certificates (I), US reissues
@@ -226,7 +248,7 @@ pub fn estimate(
     let grant = family.grants.get(app).cloned().or_else(|| {
         member["publication_date"]
             .as_str()
-            .filter(|d| is_grant_publication(publication, d))
+            .filter(|_| is_grant_publication(publication))
             .map(str::to_string)
     });
     let (date, rule) = match (us_old, grant.as_deref().and_then(|g| add_years(g, 17).map(|s| (g, s)))) {
@@ -371,6 +393,29 @@ mod tests {
         assert!(cont["not_included"].as_str().unwrap().contains("patent term adjustment"));
         // A provisional does not start the term.
         assert_eq!(est(&members[3], &fam)["date"], "20220705");
+    }
+
+    #[test]
+    fn a_pct_priority_does_not_start_the_term() {
+        // PCT CN.2005002059.W (1 December 2005) claims the priority of PCT CN.2004001432.W.
+        let ws = &["CN.2004001432.W", "CN.2005002059.W"];
+        let prios = json!([{"number": "CN.2004001432.W", "date": "20041210"},
+                           {"number": "CN.2005002059.W", "date": "20051201"}]);
+        let members = vec![
+            member("EP.1900000.B1", "20100101", "EP.05800000.A", "20051201", ws),
+            // A date of national entry, and an office that gives the international filing date.
+            member("US.7900000.B2", "20110301", "US.72000007.A", "20070601", ws),
+            member("JP.4900000.B2", "20120321", "JP.2007543681.A", "20051201", ws),
+            // Filed directly at the EPO, claiming the priority of the first PCT.
+            member("EP.1800000.B1", "20100101", "EP.05020000.A", "20051130", &ws[..1]),
+        ];
+        let fam = Family::new(Some(&prios), &members);
+        let dates: Vec<Value> = members.iter().map(|m| est(m, &fam)["date"].clone()).collect();
+        assert_eq!(dates, ["20251201", "20251201", "20251201", "20251130"]);
+        assert_eq!(
+            est(&members[1], &fam)["rule"],
+            "20 years from the international filing date 20051201 (CN.2005002059.W)"
+        );
     }
 
     #[test]

@@ -390,10 +390,10 @@ async fn fetch(
             }
             Ok(resp) => bail!("arXiv answered HTTP {}", resp.status()),
             Err(e) if tries <= RETRIES => {
-                tracing::info!("arXiv not reached ({e}); trying again");
+                tracing::info!("arXiv not reached ({}); trying again", e.without_url());
                 30
             }
-            Err(e) => return Err(e).context("arXiv not reached"),
+            Err(e) => return Err(e.without_url()).context("arXiv not reached"),
         };
         tokio::time::sleep(Duration::from_secs(wait)).await;
     }
@@ -447,7 +447,7 @@ fn parse_page(xml: &str) -> Result<Page> {
             .map_err(|e| anyhow!("unreadable XML at byte {}: {e}", reader.buffer_position()))?;
         match ev {
             Event::Start(e) => {
-                let name = String::from_utf8_lossy(e.local_name().as_ref()).to_string();
+                let name = e.local_name().as_ref().to_string();
                 match name.as_str() {
                     "record" => {
                         cur = Some(Paper::default());
@@ -456,23 +456,19 @@ fn parse_page(xml: &str) -> Result<Page> {
                         first_date = None;
                         authors_raw.clear();
                     }
-                    "header" => deleted = attr(&e, b"status").as_deref() == Some("deleted"),
-                    "version" => version = attr(&e, b"version"),
-                    "error" => error_code = attr(&e, b"code"),
+                    "header" => deleted = attr(&e, "status").as_deref() == Some("deleted"),
+                    "version" => version = attr(&e, "version"),
+                    "error" => error_code = attr(&e, "code"),
                     _ => {}
                 }
                 path.push(name);
                 text.clear();
             }
             Event::Empty(e) => {
-                if e.local_name().as_ref() == b"header" {
-                    deleted = attr(&e, b"status").as_deref() == Some("deleted");
+                if e.local_name().as_ref() == "header" {
+                    deleted = attr(&e, "status").as_deref() == Some("deleted");
                 }
             }
-            Event::Text(t) => {
-                text.push_str(&t.unescape().map_err(|e| anyhow!("bad XML text: {e}"))?)
-            }
-            Event::CData(t) => text.push_str(&String::from_utf8_lossy(&t)),
             Event::End(_) => {
                 let name = path.pop().unwrap_or_default();
                 let parent = path.last().map(String::as_str).unwrap_or("");
@@ -533,18 +529,22 @@ fn parse_page(xml: &str) -> Result<Page> {
                 }
             }
             Event::Eof => break,
-            _ => {}
+            ev => {
+                if let Some(t) = crate::xml::text(&ev) {
+                    text.push_str(&t.map_err(|e| anyhow!("bad XML text: {e}"))?);
+                }
+            }
         }
     }
     Ok(page)
 }
 
 /// The value of attribute `key`.
-fn attr(e: &quick_xml::events::BytesStart, key: &[u8]) -> Option<String> {
+fn attr(e: &quick_xml::events::BytesStart, key: &str) -> Option<String> {
     e.attributes()
         .flatten()
         .find(|a| a.key.local_name().as_ref() == key)
-        .map(|a| a.unescape_value().map(|v| v.to_string()).unwrap_or_default())
+        .map(|a| crate::xml::value(&a).unwrap_or_default())
 }
 
 /// Whitespace runs made one space, ends trimmed.

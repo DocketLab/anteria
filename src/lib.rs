@@ -44,6 +44,7 @@ mod trust;
 mod uspto;
 mod watch;
 mod websearch;
+mod xml;
 
 use axum::{
     http::{header, HeaderValue},
@@ -1151,6 +1152,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_call_cancelled_while_it_runs_counts() {
+        let state = test_state().await;
+        let key = make_user(&state, &["published_search"], None).await;
+        let user = state.db.user_by_key_hash(mcp::hash_key(&key)).await.unwrap().unwrap();
+        let tool = tools::find("published_search").unwrap();
+        let args = json!({"query": "ti=plastic"}).as_object().cloned().unwrap();
+        // Hold the call at OPS: its search slots are all taken, the next one free in a while.
+        let past = std::time::Instant::now()
+            .checked_sub(Duration::from_millis(50_000))
+            .expect("uptime above 60 s");
+        state.sources.ops.fill_pacing("search", past);
+        let call = mcp::call_tool(&state, &user, tool, args);
+        assert!(tokio::time::timeout(Duration::from_millis(300), call).await.is_err());
+        for _ in 0..50 {
+            if state.db.quota_usage_today(user.id).await.unwrap().requests > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(state.db.quota_usage_today(user.id).await.unwrap().requests, 1);
+        let rows = state.db.recent_usage(Some(user.id), 5).await.unwrap();
+        assert_eq!(rows[0].detail.as_deref(), Some("cancelled by the client"));
+    }
+
+    #[tokio::test]
+    async fn a_skipped_watch_run_leaves_nothing_unread() {
+        let state = test_state().await;
+        let key = make_user(&state, &["watch", "published_search"], None).await;
+        let user = state.db.user_by_key_hash(mcp::hash_key(&key)).await.unwrap().unwrap();
+        let id = state
+            .db
+            .create_watch(db::NewWatch {
+                user_id: user.id,
+                name: "w".into(),
+                query: Some("ti=plastic".into()),
+                numbers: vec![],
+                format: "epodoc".into(),
+                frequency: "weekly".into(),
+                next_run_at: 0,
+            })
+            .await
+            .unwrap();
+        // The last complete run was 60 days ago, and a failed one yesterday.
+        let day = 86_400;
+        let earlier = |days: i64, error: Option<&str>| db::WatchRun {
+            started_at: db::now() - days * day,
+            next_run_at: 0,
+            snapshot: Some(r#"{"seen":{}}"#.into()),
+            changes: vec![],
+            requests: 0,
+            error: error.map(str::to_string),
+            note: None,
+        };
+        state.db.finish_watch_run(id, earlier(60, None)).await.unwrap();
+        state.db.finish_watch_run(id, earlier(1, Some("skipped"))).await.unwrap();
+        watch::run(&state, id).await;
+        let w = state.db.watch(id).await.unwrap().unwrap();
+        assert_eq!(w.last_error, None);
+        let from = chrono::DateTime::from_timestamp(db::now() - 74 * day, 0).unwrap();
+        let snapshot = w.snapshot.unwrap();
+        assert!(snapshot.contains(&format!("pd>={}", from.format("%Y%m%d"))), "{snapshot}");
+        assert_eq!(w.complete_at, w.last_run_at);
+    }
+
+    #[tokio::test]
     async fn arguments_formats_guides_and_structured_results() {
         let state = test_state().await;
         // A missing key gets the bare challenge; a wrong one says the token is invalid (RFC 6750).
@@ -2051,6 +2117,33 @@ mod tests {
         assert_eq!(v["jobs"], json!([]), "{v}");
         let (err, _) = call(key.clone(), "portfolio_stats", json!({"cancel": true})).await;
         assert!(err, "'cancel' needs a job");
+        // The job's two searches count as calls, with their data, for the account and the token;
+        // the call that waited for it does not.
+        let user = state.db.user_by_key_hash(mcp::hash_key(&key)).await.unwrap().unwrap();
+        let rows = state.db.recent_usage(Some(user.id), 50).await.unwrap();
+        let job_rows: Vec<_> = rows.iter().filter(|r| r.outcome == "job").collect();
+        assert_eq!(job_rows.len(), 2);
+        assert_eq!(job_rows[0].detail.as_deref(), Some("waited for the job"));
+        assert!(job_rows[0].bytes == 0 && job_rows[1].bytes > 0);
+        let used = state.db.quota_usage_today(user.id).await.unwrap();
+        assert_eq!(used.requests as usize, rows.len() - 2 + 2);
+        assert!(used.bytes >= job_rows[1].bytes);
+        let token = state.db.tokens_with_usage(user.id, 0).await.unwrap()[0].0.id;
+        let by_token = state.db.token_quota_usage_today(token).await.unwrap();
+        assert_eq!((by_token.requests, by_token.bytes), (used.requests, used.bytes));
+
+        // With the day's calls used up, the job's result can still be fetched, and nothing started.
+        let limited = db::TokenFields {
+            name: "limited".into(),
+            enabled: true,
+            daily_requests: Some(1),
+            ..Default::default()
+        };
+        assert!(state.db.update_token(user.id, token, limited).await.unwrap());
+        let (err, v) = call(key.clone(), "portfolio_stats", json!({"job": job})).await;
+        assert!(!err && v["families"] == 2, "{v}");
+        let (err, v) = call(key.clone(), "portfolio_stats", json!({"query": "pa=st"})).await;
+        assert!(err && v.as_str().unwrap().contains("Daily request limit"), "{v}");
     }
 
     #[tokio::test]
@@ -4127,7 +4220,7 @@ mod tests {
         let r = send(form_post(
             &format!("/admin/users/{did}/setup-link"),
             Some(&admin),
-            &format!("csrf={csrf}"),
+            &format!("csrf={csrf}&current=correct+horse+battery"),
         ))
         .await
         .unwrap();
@@ -4315,7 +4408,8 @@ mod tests {
             &format!("/admin/users/{}", u.id),
             Some(&admin),
             &format!(
-                "csrf={csrf}&name={}&enabled=on&is_admin=on&services_all=on&tool.quota_status=on",
+                "csrf={csrf}&name={}&enabled=on&is_admin=on&services_all=on&tool.quota_status=on\
+                 &current=correct+horse+battery",
                 u.name
             ),
         ))
@@ -4436,6 +4530,27 @@ mod tests {
             send(form_post("/admin/login/mfa", Some(&mfa), &format!("code={next}"))).await.unwrap();
         assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
 
+        // A setup link replaces the password, not the code.
+        let admin = state.db.sign_in_by_name("admin".into()).await.unwrap().unwrap();
+        state.db.set_setup(admin.id, secrets::sha256_hex("link"), db::now() + 3600).await.unwrap();
+        let r = send(form_post(
+            "/admin/welcome/link",
+            None,
+            "password=correct+horse+battery&password2=correct+horse+battery",
+        ))
+        .await
+        .unwrap();
+        assert_eq!(r.headers()["location"], "/admin/login/mfa");
+        assert!(set_cookie(&r, "anteria_mfa").len() > 40);
+        assert!(!r
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .any(|v| v.to_str().unwrap().starts_with("anteria_session=")));
+        // It signed the account out; the rest needs a session.
+        let (session, s) = state.sessions.create_for_test(&admin);
+        let (cookie, csrf) = (format!("anteria_session={session}"), s);
+
         // Turning it off needs the password.
         let r = send(form_post(
             "/admin/account/mfa/disable",
@@ -4463,8 +4578,15 @@ mod tests {
         let guess = |name: &'static str| {
             send(form_post("/admin/login", None, &format!("username={name}&password=nope")))
         };
-        let answers = futures_util::future::join_all((0..8).map(|_| guess("Nobody"))).await;
-        assert!(answers.iter().all(|r| r.as_ref().unwrap().status() == StatusCode::UNAUTHORIZED));
+        // Sent at once: each is counted before it is checked, so only the free failures and the
+        // one that starts the wait are.
+        let answers = futures_util::future::join_all((0..20).map(|_| guess("Nobody"))).await;
+        let count =
+            |s: StatusCode| answers.iter().filter(|r| r.as_ref().unwrap().status() == s).count();
+        assert_eq!(count(StatusCode::UNAUTHORIZED), 6);
+        assert_eq!(count(StatusCode::TOO_MANY_REQUESTS), 14);
+        // The first wait (1 s) is over by the time those are answered; the next one is longer.
+        assert_eq!(guess("nobody").await.unwrap().status(), StatusCode::UNAUTHORIZED);
         let r = guess("nobody").await.unwrap();
         assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS, "that name is refused for a while");
         assert!(r.headers().contains_key("retry-after"));
@@ -4474,6 +4596,76 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(r.headers()["location"], "/admin");
+    }
+
+    #[tokio::test]
+    async fn a_known_browser_signs_in_while_others_fail_under_the_name() {
+        let state = test_state().await;
+        let send = |req: Request<Body>| app(state.clone()).oneshot(req);
+        let sign_in = |cookie: Option<String>, name: &str, pw: &str| {
+            let body = format!("username={name}&password={}", enc(pw));
+            send(form_post("/admin/login", cookie.as_deref(), &body))
+        };
+        let good = "correct horse battery";
+        let r = sign_in(None, "admin", good).await.unwrap();
+        let known = set_cookie(&r, "anteria_browser");
+        // Someone else keeps failing under the name until it is refused.
+        for _ in 0..7 {
+            sign_in(None, "admin", "nope").await.unwrap();
+        }
+        let r = sign_in(None, "admin", good).await.unwrap();
+        assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS, "an unknown browser waits");
+        let r = sign_in(Some("anteria_browser=v1:AAAA".into()), "admin", good).await.unwrap();
+        assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS, "and so does a made-up cookie");
+        let r = sign_in(Some(known.clone()), "admin", good).await.unwrap();
+        assert_eq!(r.headers()["location"], "/admin", "the owner's browser does not");
+        // The cookie is no way to guess without limit.
+        let answers = futures_util::future::join_all(
+            (0..10).map(|_| sign_in(Some(known.clone()), "admin", "nope")),
+        )
+        .await;
+        assert!(answers
+            .iter()
+            .any(|r| r.as_ref().unwrap().status() == StatusCode::TOO_MANY_REQUESTS));
+    }
+
+    #[tokio::test]
+    async fn what_lets_someone_into_an_account_asks_for_the_admins_password() {
+        let state = test_state().await;
+        let send = |req: Request<Body>| app(state.clone()).oneshot(req);
+        let (admin, csrf) = login(&state).await;
+        let me = state.db.sign_in_by_name("admin".into()).await.unwrap().unwrap().id;
+        for (what, extra) in [("setup-link", ""), ("mfa-off", ""), ("setup-link", "&current=nope")]
+        {
+            let r = send(form_post(
+                &format!("/admin/users/{me}/{what}"),
+                Some(&admin),
+                &format!("csrf={csrf}{extra}"),
+            ))
+            .await
+            .unwrap();
+            assert!(r.headers()["location"].to_str().unwrap().contains("err=Not"), "{what}");
+        }
+        assert!(state.db.setup_expires_at(me).await.unwrap().is_none(), "no link was made");
+        // A new admin, and an account made one.
+        let new = |name: &str, extra: &str| {
+            let body = format!("csrf={csrf}&name={name}&enabled=on&services_all=on{extra}");
+            send(form_post("/admin/users", Some(&admin), &body))
+        };
+        let r = new("mallory", "&is_admin=on").await.unwrap();
+        assert_eq!(r.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(state.db.sign_in_by_name("mallory".into()).await.unwrap().is_none());
+        assert_eq!(new("mallory", "").await.unwrap().status(), StatusCode::OK);
+        let id = state.db.sign_in_by_name("mallory".into()).await.unwrap().unwrap().id;
+        let promote = |extra: &str| {
+            let body =
+                format!("csrf={csrf}&name=mallory&enabled=on&services_all=on&is_admin=on{extra}");
+            send(form_post(&format!("/admin/users/{id}"), Some(&admin), &body))
+        };
+        assert!(body_text(promote("").await.unwrap()).await.contains("your own current password"));
+        assert!(!state.db.sign_in_by_id(id).await.unwrap().unwrap().is_admin);
+        promote("&current=correct+horse+battery").await.unwrap();
+        assert!(state.db.sign_in_by_id(id).await.unwrap().unwrap().is_admin);
     }
 
     #[tokio::test]

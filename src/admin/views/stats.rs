@@ -312,7 +312,7 @@ pub fn dashboard(s: &Session, d: &StatsPage) -> Markup {
                 }
             }
             div #dash-live { (dashboard_live(s, d)) }
-            script { (PreEscaped(DASHBOARD_JS)) }
+            script { (pre_escaped(DASHBOARD_JS)) }
         },
     )
 }
@@ -344,12 +344,12 @@ fn filters(d: &StatsPage) -> Markup {
                         @for (i, t) in d.tokens.iter().enumerate() {
                             @if i == 0 || d.tokens[i - 1].user_id != t.user_id {
                                 // maud has no optgroup nesting helper: close and open by hand.
-                                (PreEscaped(if i == 0 { "" } else { "</optgroup>" }))
-                                (PreEscaped(format!("<optgroup label=\"{}\">", html! { (t.user_name) }.into_string())))
+                                (pre_escaped(if i == 0 { "" } else { "</optgroup>" }))
+                                (pre_escaped(format!("<optgroup label=\"{}\">", html! { (t.user_name) }.into_string())))
                             }
                             option value=(t.id) selected[sc.token.as_ref().is_some_and(|x| x.id == t.id)] { (t.name) }
                         }
-                        @if !d.tokens.is_empty() { (PreEscaped("</optgroup>")) }
+                        @if !d.tokens.is_empty() { (pre_escaped("</optgroup>")) }
                     } @else {
                         @for t in &d.tokens {
                             option value=(t.id) selected[sc.token.as_ref().is_some_and(|x| x.id == t.id)] { (t.name) }

@@ -155,11 +155,14 @@ fn squash(s: &str) -> String {
 
 /// Parses a `us-patent-grant` or `us-patent-application` document.
 pub fn parse(xml: &[u8]) -> Result<Doc, String> {
-    let mut r = quick_xml::Reader::from_reader(xml);
+    let xml = String::from_utf8_lossy(xml);
+    let mut r = quick_xml::Reader::from_str(&xml);
+    // A bare `&` is text, not a reason to lose the document.
+    r.config_mut().allow_dangling_amp = true;
     let mut doc = Doc::default();
     let mut root_seen = false;
     let mut part = Part::None;
-    let mut path: Vec<Vec<u8>> = vec![];
+    let mut path: Vec<String> = vec![];
     // The text gathered for the current line, and the cells of the current table row.
     let mut buf = String::new();
     let mut cells: Vec<String> = vec![];
@@ -171,7 +174,7 @@ pub fn parse(xml: &[u8]) -> Result<Doc, String> {
     let mut title = String::new();
     let mut in_title = false;
     let mut in_pub_ref = false;
-    let mut item: Option<Vec<u8>> = None;
+    let mut item: Option<String> = None;
 
     fn flush(buf: &mut String, out: &mut Vec<String>) {
         let s = squash(buf);
@@ -195,12 +198,11 @@ pub fn parse(xml: &[u8]) -> Result<Doc, String> {
         })?;
         match ev {
             Event::Start(e) => {
-                let name = e.name().as_ref().to_vec();
+                let name = e.name().as_ref().to_string();
                 if !root_seen {
-                    if name != b"us-patent-grant" && name != b"us-patent-application" {
+                    if name != "us-patent-grant" && name != "us-patent-application" {
                         return Err(format!(
-                            "not a US grant or application document (root '{}')",
-                            String::from_utf8_lossy(&name)
+                            "not a US grant or application document (root '{name}')"
                         ));
                     }
                     root_seen = true;
@@ -210,37 +212,37 @@ pub fn parse(xml: &[u8]) -> Result<Doc, String> {
                     path.push(name);
                     continue;
                 }
-                match name.as_slice() {
-                    b"abstract" => part = Part::Abstract,
-                    b"claims" => part = Part::Claims,
-                    b"description" => part = Part::Description,
-                    b"publication-reference" if part == Part::None && pub_ref.is_empty() => {
+                match name.as_str() {
+                    "abstract" => part = Part::Abstract,
+                    "claims" => part = Part::Claims,
+                    "description" => part = Part::Description,
+                    "publication-reference" if part == Part::None && pub_ref.is_empty() => {
                         in_pub_ref = true
                     }
-                    b"country" | b"doc-number" | b"kind" if in_pub_ref => item = Some(name.clone()),
-                    b"invention-title" if part == Part::None => in_title = true,
-                    b"maths" if part != Part::None => {
+                    "country" | "doc-number" | "kind" if in_pub_ref => item = Some(name.clone()),
+                    "invention-title" if part == Part::None => in_title = true,
+                    "maths" if part != Part::None => {
                         buf.push_str(" [formula] ");
                         skip = 1;
                     }
-                    b"claim-text" if part == Part::Claims => {
+                    "claim-text" if part == Part::Claims => {
                         if let Some(o) = out(&mut doc, part) {
                             flush(&mut buf, o);
                         }
                     }
-                    b"p" | b"heading" if part != Part::None && cell.is_none() => {
+                    "p" | "heading" if part != Part::None && cell.is_none() => {
                         if let Some(o) = out(&mut doc, part) {
                             flush(&mut buf, o);
                         }
                     }
-                    b"row" if part != Part::None => {
+                    "row" if part != Part::None => {
                         // A table inside a paragraph: the text before it is a line of its own.
                         if let Some(o) = out(&mut doc, part) {
                             flush(&mut buf, o);
                         }
                         cells.clear();
                     }
-                    b"entry" if part != Part::None => cell = Some(String::new()),
+                    "entry" if part != Part::None => cell = Some(String::new()),
                     _ => {}
                 }
                 path.push(name);
@@ -251,27 +253,27 @@ pub fn parse(xml: &[u8]) -> Result<Doc, String> {
                     skip -= 1;
                     continue;
                 }
-                match name.as_slice() {
-                    b"abstract" | b"claims" | b"description" => {
+                match name.as_str() {
+                    "abstract" | "claims" | "description" => {
                         if let Some(o) = out(&mut doc, part) {
                             flush(&mut buf, o);
                         }
                         part = Part::None;
                     }
-                    b"publication-reference" if in_pub_ref => in_pub_ref = false,
-                    b"country" | b"doc-number" | b"kind" => item = None,
-                    b"invention-title" => in_title = false,
-                    b"claim-text" | b"p" | b"heading" if cell.is_none() => {
+                    "publication-reference" if in_pub_ref => in_pub_ref = false,
+                    "country" | "doc-number" | "kind" => item = None,
+                    "invention-title" => in_title = false,
+                    "claim-text" | "p" | "heading" if cell.is_none() => {
                         if let Some(o) = out(&mut doc, part) {
                             flush(&mut buf, o);
                         }
                     }
-                    b"entry" => {
+                    "entry" => {
                         if let Some(c) = cell.take() {
                             cells.push(squash(&c));
                         }
                     }
-                    b"row" => {
+                    "row" => {
                         let line = cells
                             .iter()
                             .filter(|c| !c.is_empty())
@@ -287,17 +289,20 @@ pub fn parse(xml: &[u8]) -> Result<Doc, String> {
                 }
             }
             Event::Empty(e) if skip == 0 && part != Part::None => {
-                if e.name().as_ref() == b"br" {
+                if e.name().as_ref() == "br" {
                     match cell.as_mut() {
                         Some(c) => c.push(' '),
                         None => buf.push(' '),
                     }
                 }
             }
-            Event::Text(t) if skip == 0 => {
-                let s = match t.unescape() {
-                    Ok(s) => s.into_owned(),
-                    Err(_) => String::from_utf8_lossy(t.as_ref()).into_owned(),
+            Event::Eof => break,
+            ev if skip == 0 => {
+                let s = match (crate::xml::text(&ev), &ev) {
+                    (Some(Ok(s)), _) => s,
+                    // An entity only the document type defines: kept as written.
+                    (Some(Err(_)), Event::GeneralRef(r)) => format!("&{};", &**r).into(),
+                    _ => continue,
                 };
                 if in_pub_ref && item.is_some() {
                     pub_ref.push(s.trim().to_string());
@@ -310,10 +315,6 @@ pub fn parse(xml: &[u8]) -> Result<Doc, String> {
                     }
                 }
             }
-            Event::CData(t) if skip == 0 && part != Part::None => {
-                buf.push_str(&String::from_utf8_lossy(&t));
-            }
-            Event::Eof => break,
             _ => {}
         }
     }

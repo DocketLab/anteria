@@ -436,7 +436,8 @@ struct Parsed {
 fn parse(xml: &[u8]) -> Option<Parsed> {
     let mut stats: Vec<Item> = vec![];
     let mut is_search = false;
-    let mut reader = Reader::from_reader(xml);
+    let xml = String::from_utf8_lossy(xml);
+    let mut reader = Reader::from_str(&xml);
     let mut stack: Vec<Item> = vec![];
     let mut roots: Vec<Value> = vec![];
     let mut nav = Map::new();
@@ -444,66 +445,65 @@ fn parse(xml: &[u8]) -> Option<Parsed> {
     // Nesting depth inside <class-title> / <notes-and-warnings>, which contain markup.
     let mut title_depth = 0usize;
     let mut notes_depth = 0usize;
-    let mut buf = Vec::new();
 
     loop {
-        let event = reader.read_event_into(&mut buf).ok()?;
+        let event = reader.read_event().ok()?;
         match event {
             Event::Start(e) => {
                 let name = e.local_name();
                 match name.as_ref() {
-                    b"classification-item" => {
+                    "classification-item" => {
                         let mut item = Item::default();
                         for a in e.attributes().flatten() {
-                            let v = a.unescape_value().ok()?;
+                            let v = crate::xml::value(&a)?;
                             match a.key.local_name().as_ref() {
-                                b"level" => item.level = v.parse().ok(),
-                                b"not-allocatable" => item.not_allocatable = v == "true",
-                                b"additional-only" => item.additional_only = v == "true",
-                                b"has-children" => item.has_children = v == "true",
+                                "level" => item.level = v.parse().ok(),
+                                "not-allocatable" => item.not_allocatable = v == "true",
+                                "additional-only" => item.additional_only = v == "true",
+                                "has-children" => item.has_children = v == "true",
                                 _ => {}
                             }
                         }
                         stack.push(item);
                     }
-                    b"classification-search" => is_search = true,
-                    b"classification-statistics" => {
+                    "classification-search" => is_search = true,
+                    "classification-statistics" => {
                         let mut item = Item::default();
                         for a in e.attributes().flatten() {
-                            let v = a.unescape_value().ok()?;
+                            let v = crate::xml::value(&a)?;
                             match a.key.local_name().as_ref() {
-                                b"classification-symbol" => item.symbol = v.into_owned(),
-                                b"percentage" => item.percentage = v.parse().ok(),
+                                "classification-symbol" => item.symbol = v,
+                                "percentage" => item.percentage = v.parse().ok(),
                                 _ => {}
                             }
                         }
                         stack.push(item);
                     }
-                    b"classification-symbol" if title_depth == 0 && notes_depth == 0 => {
+                    "classification-symbol" if title_depth == 0 && notes_depth == 0 => {
                         sink = Sink::Symbol
                     }
-                    b"class-title" => {
+                    "class-title" => {
                         title_depth = 1;
                         sink = Sink::Title;
                     }
-                    b"notes-and-warnings" => {
+                    "notes-and-warnings" => {
                         notes_depth = 1;
                         sink = Sink::Notes;
                     }
-                    b"prev" => sink = Sink::Prev,
-                    b"next" => sink = Sink::Next,
+                    "prev" => sink = Sink::Prev,
+                    "next" => sink = Sink::Next,
                     tag => {
                         if title_depth > 0 {
                             title_depth += 1;
                             let item = stack.last_mut()?;
                             match tag {
-                                b"title-part" => item.title_parts.push(String::new()),
-                                b"explanation" => push_title(item, " ("),
+                                "title-part" => item.title_parts.push(String::new()),
+                                "explanation" => push_title(item, " ("),
                                 _ => {}
                             }
                         } else if notes_depth > 0 {
                             notes_depth += 1;
-                            if tag == b"note-paragraph" {
+                            if tag == "note-paragraph" {
                                 stack.last_mut()?.notes.push('\n');
                             }
                         }
@@ -511,30 +511,14 @@ fn parse(xml: &[u8]) -> Option<Parsed> {
                 }
             }
             Event::Empty(e) => {
-                if notes_depth > 0 && e.local_name().as_ref() == b"br" {
+                if notes_depth > 0 && e.local_name().as_ref() == "br" {
                     stack.last_mut()?.notes.push('\n');
-                }
-            }
-            Event::Text(t) => {
-                let text = t.unescape().ok()?;
-                match sink {
-                    Sink::Symbol => stack.last_mut()?.symbol.push_str(&text),
-                    Sink::Title => push_title(stack.last_mut()?, &text),
-                    // Text nodes keep their own spacing, so concatenate them as they are.
-                    Sink::Notes => stack.last_mut()?.notes.push_str(&text),
-                    Sink::Prev => {
-                        nav.insert("prev".into(), json!(text.trim()));
-                    }
-                    Sink::Next => {
-                        nav.insert("next".into(), json!(text.trim()));
-                    }
-                    Sink::None => {}
                 }
             }
             Event::End(e) => {
                 let name = e.local_name();
                 match name.as_ref() {
-                    b"classification-item" => {
+                    "classification-item" => {
                         let done = stack.pop()?;
                         let target = match stack.last_mut() {
                             Some(parent) => &mut parent.children,
@@ -545,15 +529,15 @@ fn parse(xml: &[u8]) -> Option<Parsed> {
                             Err(children) => target.extend(children),
                         }
                     }
-                    b"classification-statistics" => stats.push(stack.pop()?),
-                    b"classification-symbol" | b"prev" | b"next"
+                    "classification-statistics" => stats.push(stack.pop()?),
+                    "classification-symbol" | "prev" | "next"
                         if title_depth == 0 && notes_depth == 0 =>
                     {
                         sink = Sink::None
                     }
                     _ if title_depth > 0 => {
                         title_depth -= 1;
-                        if name.as_ref() == b"explanation" {
+                        if name.as_ref() == "explanation" {
                             push_title(stack.last_mut()?, ")");
                         }
                         if title_depth == 0 {
@@ -570,9 +554,24 @@ fn parse(xml: &[u8]) -> Option<Parsed> {
                 }
             }
             Event::Eof => break,
-            _ => {}
+            ev => {
+                let Some(text) = crate::xml::text(&ev) else { continue };
+                let text = text.ok()?;
+                match sink {
+                    Sink::Symbol => stack.last_mut()?.symbol.push_str(&text),
+                    Sink::Title => push_title(stack.last_mut()?, &text),
+                    // Text nodes keep their own spacing, so concatenate them as they are.
+                    Sink::Notes => stack.last_mut()?.notes.push_str(&text),
+                    Sink::Prev => {
+                        nav.insert("prev".into(), json!(text.trim()));
+                    }
+                    Sink::Next => {
+                        nav.insert("next".into(), json!(text.trim()));
+                    }
+                    Sink::None => {}
+                }
+            }
         }
-        buf.clear();
     }
 
     Some(Parsed { roots, nav, stats, is_search })

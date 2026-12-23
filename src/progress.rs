@@ -124,6 +124,12 @@ impl Meter {
         e[2] += bytes;
     }
 
+    /// Bytes received so far from the service named `service`.
+    pub fn bytes(&self, service: &str) -> i64 {
+        let c = self.counts.lock().unwrap_or_else(|e| e.into_inner());
+        c.get(service).map_or(0, |[_, _, bytes]| *bytes as i64)
+    }
+
     /// The counts by service id, for the services in the catalogue.
     pub fn rows(&self) -> Vec<crate::db::ServiceUse> {
         let c = self.counts.lock().unwrap_or_else(|e| e.into_inner());

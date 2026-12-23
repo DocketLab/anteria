@@ -11,7 +11,7 @@
 //! The small script only adds conveniences: theme switch, copy buttons, sidebar filter and
 //! highlighting, the mobile menu. Without it, the pages read the same.
 
-use super::views::{self, param_type};
+use super::views::{self, param_type, pre_escaped};
 use crate::ops::{self, Service};
 use crate::prompts::{self, PromptDef};
 use crate::skills;
@@ -22,7 +22,7 @@ use axum::{
     http::{header, HeaderMap, StatusCode},
     response::{Html, IntoResponse, Response},
 };
-use maud::{html, Markup, PreEscaped, DOCTYPE};
+use maud::{html, Html as Markup, DOCTYPE};
 use std::sync::Arc;
 
 /// The style sheet of `/doc` and the guide pages (light and dark themes).
@@ -365,17 +365,15 @@ fn ic(name: &str) -> Markup {
         }
         _ => "",
     };
-    html! { svg.i viewBox="0 0 24 24" aria-hidden="true" { (PreEscaped(p)) } }
+    html! { svg.i viewBox="0 0 24 24" aria-hidden="true" { (pre_escaped(p)) } }
 }
 
 // ----- text helpers ----------------------------------------------------------------
 
 /// `s` escaped for HTML, for text built outside `html!`.
 fn escape(s: &str) -> String {
-    let mut o = String::with_capacity(s.len());
     // The escaping maud applies to every other value on the pages.
-    let _ = std::fmt::Write::write_str(&mut maud::Escaper::new(&mut o), s);
-    o
+    html! { (s) }.into_string()
 }
 
 /// Whether `c` can be part of an identifier.
@@ -783,8 +781,8 @@ fn page(title: &str, crumb: &str, sidebar: Markup, content: Markup) -> Markup {
                 meta name="description" content="Documentation of this Anteria server: an MCP server that gives AI assistants governed access to patent, scientific and web sources for prior-art research, its tools, where each sends its requests, and how it shares each source's quota.";
                 title { (title) }
                 link rel="icon" href=(super::brand::url("favicon.ico"));
-                script { (PreEscaped(HEAD_JS)) }
-                style { (PreEscaped(CSS)) }
+                script { (pre_escaped(HEAD_JS)) }
+                style { (pre_escaped(CSS)) }
             }
             body {
                 a.skip href="#main" { "Skip to content" }
@@ -809,7 +807,7 @@ fn page(title: &str, crumb: &str, sidebar: Markup, content: Markup) -> Markup {
                     nav.side #side aria-label="Contents" { (sidebar) }
                     main.content #main { (content) }
                 }
-                script { (PreEscaped(JS)) }
+                script { (pre_escaped(JS)) }
             }
         }
     }
@@ -847,7 +845,7 @@ fn param_row(name: &str, p: &serde_json::Value, required: bool, tool_names: &[&s
                 @if required { span.req { "Required" } }
             }
             div {
-                div.ds { (PreEscaped(rich(desc, tool_names))) }
+                div.ds { (pre_escaped(rich(desc, tool_names))) }
                 @if p.get("default").is_some() || !notes.is_empty() {
                     div.cons {
                         @if let Some(d) = p.get("default") { span { "default " b { (d.to_string()) } } }
@@ -893,7 +891,7 @@ fn tool_card(t: &ToolDef, limits: &tools::ResponseLimits, tool_names: &[&str]) -
                 }
             }
             div.bd {
-                p { (PreEscaped(rich(body, tool_names))) }
+                p { (pre_escaped(rich(body, tool_names))) }
                 div.quota { (ic("gauge")) span { (quota) } }
                 div.params {
                     h4 { "Parameters" }
@@ -934,7 +932,7 @@ fn diagram() -> Markup {
 <path class="ln d" d="M546 230Q590 236 618 270" marker-end="url(#ah)"/>
 <path class="ln d" d="M546 346Q590 340 618 300" marker-end="url(#ah)"/>
 </svg>"##;
-    html! { figure.diagram style="margin-left:0;margin-right:0" { (PreEscaped(svg)) } }
+    html! { figure.diagram style="margin-left:0;margin-right:0" { (pre_escaped(svg)) } }
 }
 
 // ----- handlers ----------------------------------------------------------------------------
@@ -1026,7 +1024,7 @@ fn render_guide(g: &guides::Guide) -> Markup {
             a.back href="/doc#resources" { (ic("back")) "Documentation" }
             div { div.eyebrow { span.dot {} "Guide · MCP resource " (g.uri) } }
             h1 { (title) }
-            (PreEscaped(body))
+            (pre_escaped(body))
         }
         footer.foot { span { "Anteria · the " code { (g.uri) } " resource, as MCP clients read it" } span { a href="/doc" { "Documentation" } } }
     };
@@ -1196,7 +1194,7 @@ fn render(state: &AppState, marks: &crate::trust::Marks, endpoint: &str) -> Mark
                     " header), " code { "2025-11-25" } ", " code { "2025-06-18" } ", " code { "2025-03-26" } ", " code { "2024-11-05" } "." } }
                 tr { td.n { strong { "Authentication" } } td {
                     code { "Authorization: Bearer <key>" } ". Keys start with " code { "anteria_" } " and are stored only as "
-                    "SHA-256 hashes, so a lost key is replaced by rotating it. A request with an " code { "Origin" }
+                    "SHA-256 hashes, so a lost key cannot be shown again: make a new token. A request with an " code { "Origin" }
                     " header must come from an allowed origin." } }
                 tr { td.n { strong { "What you see" } } td {
                     code { "tools/list" } " shows only the tools your key may call, with your own " code { "max_chars" }
@@ -1236,7 +1234,7 @@ fn render(state: &AppState, marks: &crate::trust::Marks, endpoint: &str) -> Mark
                 li { div.h { b { "Logging" } span.pill.p-mute.plain { "result" } }
                     p { "Outcome, bytes from OPS and duration go to the usage log, which feeds the limits and the admin pages." } }
             }
-            div.callout { (ic("info")) p { "Only calls that end " code { "ok" } " or " code { "error" } " count toward the daily limits. Calls refused for a permission or a limit do not." } }
+            div.callout { (ic("info")) p { "Only calls that end " code { "ok" } " or " code { "error" } " count toward the daily limits. Calls refused for a permission or a limit do not. Each search a portfolio job sends counts as a call, with its data, logged as " code { "job" } " while it runs; waiting for a job does not count." } }
 
             // ----- sources
             (h2("sources", "Talking to the sources"))
@@ -1447,7 +1445,8 @@ fn render(state: &AppState, marks: &crate::trust::Marks, endpoint: &str) -> Mark
                 tr { td.n { strong { "Portfolio jobs" } } td {
                     (tool_link("portfolio_stats")) " estimates its search requests first and stops above "
                     code { "max_searches" } " (default 300, at most 1,000). One job per account, at most "
-                    (portfolio::MAX_RUNNING) " on the server." } }
+                    (portfolio::MAX_RUNNING) " on the server. Each search counts as a call toward the daily limits, and the job stops "
+                    "when one is reached." } }
                 tr { td.n { strong { "Local search" } } td {
                     (tool_link("cpc_title_search")) " searches every CPC entry by title in a local index." } }
                 tr { td.n { strong { "Your budget" } } td {
@@ -1501,6 +1500,7 @@ fn render(state: &AppState, marks: &crate::trust::Marks, endpoint: &str) -> Mark
                     tr { td { "Server pacing, wait too long" } td { code { "{error, service, retry_after}" } } td { span.pill.p-bad { "error" } } }
                     tr { td { "A source suspended or refused the key" } td { code { "{error, service, retry_after}" } ", or a tool error with its reason" } td { span.pill.p-bad { "error" } } }
                     tr { td { "Invalid arguments, a source's error, no results" } td { "A tool error with the reason" } td { span.pill.p-bad { "error" } } }
+                    tr { td { "The client goes away while the call runs" } td { "Nothing" } td { span.pill.p-bad { "error" } } }
                     tr { td { "One of several sources failed" } td { "The others' results, with that source's error under " code { "sources" } } td { span.pill.p-ok { "ok" } } }
                     tr { td { "Success" } td { "JSON text, or image content" } td { span.pill.p-ok { "ok" } } }
                 }

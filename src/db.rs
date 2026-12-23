@@ -269,6 +269,10 @@ pub enum Outcome {
     Denied,
     /// Refused: a limit was reached.
     Limited,
+    /// What a `portfolio_stats` job sends (one entry a day, updated at each search: see
+    /// `Db::log_job_search`), whose searches each count as a call; or a call that only waited for
+    /// a job, which counts as none.
+    Job,
 }
 
 impl Outcome {
@@ -279,6 +283,7 @@ impl Outcome {
             Outcome::Error => "error",
             Outcome::Denied => "denied",
             Outcome::Limited => "limited",
+            Outcome::Job => "job",
         }
     }
 }
@@ -294,7 +299,7 @@ pub struct UsageRow {
     pub user_name: String,
     /// The tool.
     pub tool: String,
-    /// `ok`, `error`, `denied` or `limited`.
+    /// `ok`, `error`, `denied`, `limited` or `job`.
     pub outcome: String,
     /// Bytes received.
     pub bytes: i64,
@@ -613,6 +618,8 @@ pub struct WatchRow {
     pub created_at: i64,
     /// When it last ran.
     pub last_run_at: Option<i64>,
+    /// Start of its last run without an error: what came before it has been read.
+    pub complete_at: Option<i64>,
     /// When it is due next (the run waits for the night window).
     pub next_run_at: i64,
     /// An admin pressed "Run now".
@@ -672,7 +679,7 @@ pub struct WatchRun {
 /// The columns [`watch_from_row`] reads, with the count of unread changes.
 const WATCH_COLS: &str = "w.id, w.user_id, u.name, w.name, w.query, w.numbers, w.format, w.frequency, w.created_at, \
     w.last_run_at, w.next_run_at, w.run_now, w.last_error, w.last_note, w.last_requests, w.total_requests, w.seen_up_to, \
-    (SELECT COUNT(*) FROM watch_changes c WHERE c.watch_id = w.id AND c.id > w.seen_up_to)";
+    (SELECT COUNT(*) FROM watch_changes c WHERE c.watch_id = w.id AND c.id > w.seen_up_to), w.complete_at";
 
 /// A watch from a row of [`WATCH_COLS`] (plus `w.snapshot` when `snapshot`).
 fn watch_from_row(r: &Row, snapshot: bool) -> rusqlite::Result<WatchRow> {
@@ -696,7 +703,8 @@ fn watch_from_row(r: &Row, snapshot: bool) -> rusqlite::Result<WatchRow> {
         total_requests: r.get(15)?,
         seen_up_to: r.get(16)?,
         unseen: r.get(17)?,
-        snapshot: if snapshot { r.get(18)? } else { None },
+        complete_at: r.get(18)?,
+        snapshot: if snapshot { r.get(19)? } else { None },
     })
 }
 
@@ -761,7 +769,9 @@ CREATE TABLE IF NOT EXISTS usage (
     outcome      TEXT NOT NULL,
     bytes        INTEGER NOT NULL DEFAULT 0,
     duration_ms  INTEGER NOT NULL DEFAULT 0,
-    detail       TEXT
+    detail       TEXT,
+    -- Search requests a portfolio job sent, each counted as a call (outcome 'job' only).
+    searches     INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS usage_user_ts ON usage(user_id, ts);
 CREATE INDEX IF NOT EXISTS usage_token_ts ON usage(token_id, ts);
@@ -881,6 +891,7 @@ CREATE TABLE IF NOT EXISTS watches (
     frequency       TEXT NOT NULL,
     created_at      INTEGER NOT NULL,
     last_run_at     INTEGER,
+    complete_at     INTEGER,
     next_run_at     INTEGER NOT NULL,
     run_now         INTEGER NOT NULL DEFAULT 0,
     last_error      TEXT,
@@ -909,7 +920,25 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("users", "max_response_chars", "INTEGER"),
     ("users", "trusted_only", "INTEGER NOT NULL DEFAULT 0"),
     ("tokens", "trusted_only", "INTEGER NOT NULL DEFAULT 0"),
+    ("watches", "complete_at", "INTEGER"),
+    ("usage", "searches", "INTEGER NOT NULL DEFAULT 0"),
 ];
+
+/// Create the database file, if there is none, readable by its owner only: it holds password
+/// hashes and who asked what. SQLite gives its `-wal` and `-shm` files the same permissions.
+fn create_private(path: &str) -> std::io::Result<()> {
+    if path.is_empty() || path.starts_with(':') || path.starts_with("file:") {
+        return Ok(());
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    match options.open(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(e),
+        _ => Ok(()),
+    }
+}
 
 /// Refuse a database from before accounts and tokens, whose users each held one key: its
 /// `users` table cannot take accounts without a key. There was no deployment to carry over.
@@ -1023,8 +1052,8 @@ fn sign_in_from_row(r: &Row) -> rusqlite::Result<SignIn> {
     })
 }
 
-/// Billable = reached OPS. Refused = rejected locally.
-const SUMMARY_SELECT: &str = "COALESCE(SUM(outcome IN ('ok','error')),0), \
+/// Requests = calls that went ahead, and the searches of portfolio jobs. Refused = rejected locally.
+const SUMMARY_SELECT: &str = "COALESCE(SUM((outcome IN ('ok','error')) + searches),0), \
      COALESCE(SUM(outcome = 'error'),0), \
      COALESCE(SUM(outcome IN ('denied','limited')),0), \
      COALESCE(SUM(bytes),0)";
@@ -1069,6 +1098,7 @@ impl Db {
     /// Open (creating it if needed) the database at `path`: refuse a pre-accounts database, create
     /// the missing tables, add missing columns.
     pub fn open(path: &str) -> Result<Self> {
+        create_private(path).with_context(|| format!("creating database {path}"))?;
         let conn = Connection::open(path).with_context(|| format!("opening database {path}"))?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         check_not_single_key(&conn)?;
@@ -1604,6 +1634,32 @@ impl Db {
         .await
     }
 
+    /// Add a search a portfolio job sent to the job's entry `row`, `e.bytes` being what this search
+    /// received; returns the entry to pass next time. A new entry is made for the first search, on
+    /// a new UTC day (each day's limits count its own searches), and when the log was cleared.
+    pub async fn log_job_search(&self, row: Option<i64>, e: UsageEntry) -> Result<i64> {
+        self.call(move |c| {
+            if let Some(id) = row {
+                let updated = c.execute(
+                    "UPDATE usage SET searches = searches + 1, bytes = bytes + ?4, duration_ms = ?5
+                     WHERE id = ?1 AND user_id = ?2 AND outcome = 'job' AND searches > 0 AND ts >= ?3",
+                    params![id, e.user_id, start_of_utc_day(), e.bytes, e.duration_ms],
+                )?;
+                if updated > 0 {
+                    return Ok(id);
+                }
+            }
+            // The token may have been revoked since the job started.
+            c.execute(
+                "INSERT INTO usage (user_id, token_id, ts, tool, outcome, bytes, duration_ms, detail, searches)
+                 VALUES (?1, (SELECT id FROM tokens WHERE id = ?2), ?3, ?4, 'job', ?5, ?6, ?7, 1)",
+                params![e.user_id, e.token_id, e.ts, e.tool, e.bytes, e.duration_ms, e.detail],
+            )?;
+            Ok(c.last_insert_rowid())
+        })
+        .await
+    }
+
     /// An account's calls since `since`.
     pub async fn user_usage_since(&self, user_id: i64, since: i64) -> Result<UsageSummary> {
         self.call(move |c| {
@@ -1762,7 +1818,7 @@ impl Db {
         let rows: Vec<(i64, i64, i64)> = self
             .call(move |c| {
                 let mut stmt = c.prepare(
-                    "SELECT (ts - ?2) / 86400, SUM(outcome IN ('ok','error')), COALESCE(SUM(bytes),0)
+                    "SELECT (ts - ?2) / 86400, SUM((outcome IN ('ok','error')) + searches), COALESCE(SUM(bytes),0)
                      FROM usage WHERE ts >= ?2 AND (?1 IS NULL OR user_id = ?1) AND (?3 IS NULL OR tool = ?3)
                      GROUP BY 1",
                 )?;
@@ -1890,7 +1946,7 @@ impl Db {
         let rows: Vec<(i64, i64, i64)> = self
             .call(move |c| {
                 let mut stmt = c.prepare(&format!(
-                    "SELECT (g.ts - ?4) / 86400, SUM(g.outcome IN ('ok','error')), COALESCE(SUM(g.bytes),0)
+                    "SELECT (g.ts - ?4) / 86400, SUM((g.outcome IN ('ok','error')) + g.searches), COALESCE(SUM(g.bytes),0)
                      FROM usage g WHERE {FILTER_SQL} GROUP BY 1"
                 ))?;
                 let rows = stmt.query_map(params![f.user_id, f.token_id, f.tool, start], |r| {
@@ -2050,7 +2106,7 @@ impl Db {
             let tx = c.unchecked_transaction()?;
             tx.execute(
                 "INSERT INTO usage_carry (user_id, day, requests, bytes)
-                 SELECT user_id, ?1, SUM(outcome IN ('ok','error')), COALESCE(SUM(bytes),0)
+                 SELECT user_id, ?1, SUM((outcome IN ('ok','error')) + searches), COALESCE(SUM(bytes),0)
                  FROM usage WHERE ts >= ?1 GROUP BY user_id
                  ON CONFLICT(user_id, day) DO UPDATE SET
                     requests = requests + excluded.requests, bytes = bytes + excluded.bytes",
@@ -2059,7 +2115,7 @@ impl Db {
             tx.execute("DELETE FROM usage_carry WHERE day < ?1", params![today])?;
             tx.execute(
                 "INSERT INTO token_usage_carry (token_id, day, requests, bytes)
-                 SELECT token_id, ?1, SUM(outcome IN ('ok','error')), COALESCE(SUM(bytes),0)
+                 SELECT token_id, ?1, SUM((outcome IN ('ok','error')) + searches), COALESCE(SUM(bytes),0)
                  FROM usage WHERE ts >= ?1 AND token_id IS NOT NULL GROUP BY token_id
                  ON CONFLICT(token_id, day) DO UPDATE SET
                     requests = requests + excluded.requests, bytes = bytes + excluded.bytes",
@@ -2399,6 +2455,9 @@ impl Db {
     }
 
     /// Save a run: its changes, the new snapshot and the counters, in one transaction.
+    ///
+    /// Only a run without an error moves `complete_at`. A watch from before that column takes its
+    /// last run as the last complete one, once.
     pub async fn finish_watch_run(&self, id: i64, run: WatchRun) -> Result<()> {
         self.call(move |c| {
             let tx = c.unchecked_transaction()?;
@@ -2410,7 +2469,8 @@ impl Db {
             }
             tx.execute(
                 "UPDATE watches SET last_run_at = ?2, next_run_at = ?3, run_now = 0, last_error = ?4, last_note = ?5,
-                    last_requests = ?6, total_requests = total_requests + ?6, snapshot = COALESCE(?7, snapshot)
+                    last_requests = ?6, total_requests = total_requests + ?6, snapshot = COALESCE(?7, snapshot),
+                    complete_at = CASE WHEN ?4 IS NULL THEN ?2 ELSE COALESCE(complete_at, last_run_at) END
                  WHERE id = ?1",
                 params![id, run.started_at, run.next_run_at, run.error, run.note, run.requests, run.snapshot],
             )?;
@@ -2838,6 +2898,18 @@ mod tests {
         );
         assert!(db.due_watches(t, true).await.unwrap().is_empty());
 
+        // Failed runs do not move what has been read, however many there are.
+        for i in 1..=4 {
+            let failed = WatchRun {
+                started_at: t + i * 7 * 86_400,
+                error: Some("search failed".into()),
+                ..run(vec![], None)
+            };
+            db.finish_watch_run(id, failed).await.unwrap();
+        }
+        let w = db.watch(id).await.unwrap().unwrap();
+        assert_eq!((w.last_run_at, w.complete_at), (Some(t + 28 * 86_400), Some(t)));
+
         let fresh = db.watch_changes(id, w.seen_up_to, 100).await.unwrap();
         assert_eq!(fresh.len(), 2);
         db.mark_watch_seen(id, fresh[1].0).await.unwrap();
@@ -2899,5 +2971,77 @@ mod tests {
         assert_eq!((q.requests, q.bytes), (3, 400));
         let list = db.users_with_quota_usage().await.unwrap();
         assert_eq!((list[0].1.requests, list[0].1.bytes), (3, 400));
+    }
+
+    #[tokio::test]
+    async fn a_jobs_searches_count_as_calls() {
+        let db = Db::open_in_memory().unwrap();
+        let id = db
+            .create_user_with_token(fields("alice"), "h1".into(), "anteria_ab".into())
+            .await
+            .unwrap();
+        let tid = db.tokens_with_usage(id, 0).await.unwrap()[0].0.id;
+        let search = || UsageEntry {
+            user_id: id,
+            token_id: Some(tid),
+            ts: now(),
+            tool: "portfolio_stats".into(),
+            outcome: Outcome::Job,
+            bytes: 100,
+            duration_ms: 5,
+            detail: None,
+        };
+        // One entry, whatever the number of searches.
+        let row = db.log_job_search(None, search()).await.unwrap();
+        assert_eq!(db.log_job_search(Some(row), search()).await.unwrap(), row);
+        assert_eq!(db.recent_usage(None, 10).await.unwrap().len(), 1);
+        // A call that only waited for the job is none.
+        db.log_usage(UsageEntry { bytes: 0, ..search() }).await.unwrap();
+        for u in [
+            db.quota_usage_today(id).await.unwrap(),
+            db.token_quota_usage_today(tid).await.unwrap(),
+        ] {
+            assert_eq!((u.requests, u.bytes), (2, 200));
+        }
+        assert_eq!(db.daily_series(Some(id), 1).await.unwrap()[0].requests, 2);
+
+        // The log cleared while the job runs: nothing is lost or counted twice.
+        db.clear_activity().await.unwrap();
+        let row = db.log_job_search(Some(row), search()).await.unwrap();
+        let u = db.quota_usage_today(id).await.unwrap();
+        assert_eq!((u.requests, u.bytes), (3, 300));
+
+        // Past midnight, the next search goes to the new day.
+        db.call(|c| c.execute_batch("UPDATE usage SET ts = ts - 86400; DELETE FROM usage_carry;"))
+            .await
+            .unwrap();
+        let next = db.log_job_search(Some(row), search()).await.unwrap();
+        assert_ne!(next, row);
+        assert_eq!(db.quota_usage_today(id).await.unwrap().requests, 1);
+
+        // A token revoked meanwhile: the search still counts for the account.
+        assert!(db.delete_token(id, tid).await.unwrap());
+        db.log_job_search(None, search()).await.unwrap();
+        assert_eq!(db.quota_usage_today(id).await.unwrap().requests, 2);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_new_database_is_readable_by_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("anteria-db-{:x}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("anteria.db");
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        db.set_setting("k", "v".into()).await.unwrap();
+        let files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap()).collect();
+        for f in &files {
+            let mode = f.metadata().unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{:?}", f.file_name());
+        }
+        drop(db);
+        // Opened again, it is left as it is.
+        Db::open(path.to_str().unwrap()).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

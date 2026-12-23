@@ -602,6 +602,8 @@ pub fn may_call(may_use: &dyn Fn(&str) -> bool, tool: &ToolDef, cache: &ResultCa
 pub struct Caller<'a> {
     /// The user the call is for.
     pub user_id: i64,
+    /// The token the call came with, if any.
+    pub token_id: Option<i64>,
     /// Their response size limits.
     pub limits: &'a ResponseLimits,
     /// Where the rests of results that did not fit are kept, for `continue_result`.
@@ -914,7 +916,8 @@ static CATALOG: [ToolDef; 21] = [
             (the job runs between calls and is kept about an hour after it ends, in memory); 'cancel' stops \
             it with what it has. With neither 'query' nor 'job', it lists your jobs (no quota). \
             'max_searches' caps the requests: a larger query is refused before harvesting, with the \
-            estimate. The records can be read afterwards with continue_result, from 'records_continuation'.",
+            estimate. Each search counts as a call toward your daily limits; waiting with 'job' does not. \
+            The records can be read afterwards with continue_result, from 'records_continuation'.",
         service: Service::Search,
         sends: Sends::Content,
         schema: || {
@@ -1093,7 +1096,7 @@ static CATALOG: [ToolDef; 21] = [
         group: "Family & legal",
         description: "Retrieve the extended (INPADOC) patent family of a document: all publications sharing at least \
             one priority, with a 'summary' (members per country and kind, 'granted_in': the countries with a \
-            granted patent, B kind or C in Germany, not whether it is still in force), the family's \
+            granted patent, read from the kind codes, not whether it is still in force), the family's \
             priorities and 'granted_as' (the grants of the asked number's own application, e.g. \
             EP.3346425.B1 for EP3346425A1). 'include' adds bibliographic data and/or legal status (with \
             per-country status and an expiry estimate, as in the legal tool) for every member: much larger. \
@@ -2537,7 +2540,10 @@ async fn run_batch(
             match ops.send(req).await {
                 Err(e) => match batch_wait(&e, waited, batch_hold) {
                     Some(wait) => {
-                        tracing::info!(number = %n, wait_s = wait.as_secs(), "{label} batch waiting for a {service} slot");
+                        tracing::info!(
+                            wait_s = wait.as_secs(),
+                            "{label} batch waiting for a {service} slot"
+                        );
                         crate::progress::report(format!(
                             "{label} batch: {} of {} numbers done, waiting about {} s for an OPS '{service}' slot.",
                             results.len(),

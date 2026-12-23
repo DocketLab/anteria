@@ -707,7 +707,7 @@ impl OpsClient {
             .body("grant_type=client_credentials")
             .send()
             .await
-            .map_err(|e| OpsError::Transport(e.to_string()))?;
+            .map_err(|e| OpsError::Transport(e.without_url().to_string()))?;
         let status = resp.status();
         let text = crate::http::text(crate::tools::EPO_OPS.name, resp, crate::http::OAUTH_MAX)
             .await
@@ -746,6 +746,12 @@ impl OpsClient {
             }
             _ => Ok(()),
         }
+    }
+
+    /// Take every slot of `service`, as if by requests sent at `at`.
+    #[cfg(test)]
+    pub fn fill_pacing(&self, service: &'static str, at: Instant) {
+        while self.pacer.try_acquire(service, at).is_ok() {}
     }
 
     /// Log every request from now on with its path, query parameters (the CQL `q`, `Range`, …)
@@ -817,17 +823,24 @@ impl OpsClient {
             }
             let resp = rb.send().await.map_err(|e| {
                 crate::progress::count_request(crate::tools::EPO_OPS.name, false);
-                let err = OpsError::Transport(e.to_string());
+                // Without the URL: it holds the query, and this text is logged and stored.
+                let err = OpsError::Transport(e.without_url().to_string());
                 self.with_status(|s| s.last_error = Some((now, err.to_string())));
                 err
             })?;
 
             let status = resp.status();
             let headers = resp.headers().clone();
-            let body = crate::http::bytes(crate::tools::EPO_OPS.name, resp, crate::http::OPS_MAX)
-                .await
-                .map_err(|e| OpsError::Transport(e.to_string()))?;
-            self.record(&headers, body.len());
+            let body =
+                crate::http::bytes(crate::tools::EPO_OPS.name, resp, crate::http::OPS_MAX).await;
+            // OPS counted the request and sent its limits even when the answer was cut off.
+            self.record(&headers, body.as_ref().map_or(0, Vec::len));
+            let body = body.map_err(|e| {
+                crate::progress::count_request(crate::tools::EPO_OPS.name, false);
+                let err = OpsError::Transport(e.to_string());
+                self.with_status(|s| s.last_error = Some((now, err.to_string())));
+                err
+            })?;
             // A "not found" answer is a working service.
             let answered = status.is_success() || status == StatusCode::NOT_FOUND;
             crate::progress::count_request(crate::tools::EPO_OPS.name, answered);
@@ -1094,6 +1107,83 @@ mod tests {
         assert_eq!(resp.body, b"<ok/>");
         assert_eq!(calls.load(SeqCst), 3);
         assert_eq!(tokens.load(SeqCst), 2, "the first token, and one replacement");
+    }
+
+    #[tokio::test]
+    async fn an_answer_cut_off_still_counts_with_its_limits() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        // Gives a token, then announces 1000 bytes of answer, sends a few and hangs up.
+        tokio::spawn(async move {
+            loop {
+                let (mut c, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let n = c.read(&mut buf).await.unwrap();
+                let answer = if buf[..n].starts_with(b"POST") {
+                    let t = r#"{"access_token":"tok","expires_in":"1199"}"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{t}",
+                        t.len()
+                    )
+                } else {
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 1000\r\n\
+                     X-Throttling-Control: busy (other=yellow:50)\r\n\
+                     X-IndividualQuotaPerHour-Used: 1234\r\n\r\n<cut"
+                        .to_string()
+                };
+                c.write_all(answer.as_bytes()).await.unwrap();
+                c.shutdown().await.unwrap();
+            }
+        });
+        let creds = Credentials { consumer_key: "k".into(), consumer_secret: "s".into() };
+        let client = OpsClient::new(format!("http://{addr}/3.2"), Some(creds)).unwrap();
+        let req = OpsRequest {
+            method: Method::GET,
+            path: "number-service".into(),
+            query: vec![],
+            body: None,
+            accept: "application/json",
+            service: Service::Other,
+        };
+        assert!(matches!(client.send(&req).await, Err(OpsError::Transport(_))));
+        let st = client.status();
+        assert_eq!((st.requests, st.hour_used), (1, Some(1234)));
+        assert!(st.throttling.is_some() && st.last_error.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_transport_error_does_not_show_the_query() {
+        use axum::{routing::post, Router};
+        // Gives a token, then hangs up on the search without answering it.
+        async fn hang_up() -> &'static str {
+            panic!("hang up")
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new()
+            .route(
+                "/3.2/auth/accesstoken",
+                post(|| async { r#"{"access_token":"tok","expires_in":"1199"}"# }),
+            )
+            .route("/3.2/rest-services/published-data/search", axum::routing::get(hang_up));
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let req = OpsRequest {
+            method: Method::GET,
+            path: "published-data/search".into(),
+            query: vec![("q", "ti=secretinvention".into())],
+            body: None,
+            accept: "application/json",
+            service: Service::Search,
+        };
+        let creds = || Credentials { consumer_key: "k".into(), consumer_secret: "s".into() };
+        let client = OpsClient::new(format!("http://{addr}/3.2"), Some(creds())).unwrap();
+        let err = client.send(&req).await.err().expect("no answer");
+        assert!(matches!(err, OpsError::Transport(_)), "{err}");
+        let kept = client.status().last_error.expect("kept for the dashboard").1;
+        for text in [err.to_string(), kept] {
+            assert!(!text.contains("secretinvention") && !text.contains("http://"), "{text}");
+        }
     }
 
     #[tokio::test]

@@ -246,6 +246,29 @@ pub async fn save_wrapped_key(db: &crate::db::Db, w: &WrappedKey) -> Result<()> 
     db.set_setting(WRAPPED_KEY, serde_json::to_string(w)?).await
 }
 
+/// Store `w` and make sure `passphrase` gets `key` back from what the database now holds, so that
+/// the key's other copy can be deleted. Checked once before storing too: an earlier sealed copy is
+/// replaced only by one that works.
+pub async fn save_wrapped_key_checked(
+    db: &crate::db::Db,
+    w: WrappedKey,
+    key: &Cipher,
+    passphrase: String,
+) -> Result<()> {
+    let id = key.key_id();
+    let opens = |w: WrappedKey, passphrase: String, id: String| async move {
+        let c = tokio::task::spawn_blocking(move || w.unwrap(&passphrase)).await??;
+        if c.key_id() != id {
+            bail!("the sealed copy holds another master key");
+        }
+        anyhow::Ok(())
+    };
+    opens(w.clone(), passphrase.clone(), id.clone()).await.context("checking the sealed copy")?;
+    save_wrapped_key(db, &w).await?;
+    let stored = load_wrapped_key(db).await?.context("the sealed master key was not stored")?;
+    opens(stored, passphrase, id).await.context("reading the sealed copy back")
+}
+
 /// Whether an API key, consumer key or secret looks like one: printable ASCII without spaces, at
 /// most 256 characters.
 pub fn valid_credential(v: &str) -> bool {
@@ -410,5 +433,22 @@ mod tests {
             ("my-key", "my-secret")
         );
         assert!(load_ops_credentials(&db, &Cipher::from_bytes([4u8; 32])).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_sealed_copy_that_does_not_open_replaces_nothing() {
+        let db = crate::db::Db::open_in_memory().unwrap();
+        let (key, other) = (Cipher::generate(), Cipher::generate());
+        let pp = "a long passphrase";
+        let cheap = (8, 1, 1);
+        let good = WrappedKey::wrap_with(&key, pp, cheap).unwrap();
+        save_wrapped_key_checked(&db, good.clone(), &key, pp.into()).await.unwrap();
+        // One that holds another key, or that the passphrase does not open.
+        let wrong = WrappedKey::wrap_with(&other, pp, cheap).unwrap();
+        assert!(save_wrapped_key_checked(&db, wrong, &key, pp.into()).await.is_err());
+        let wrong = WrappedKey::wrap_with(&key, "another passphrase", cheap).unwrap();
+        assert!(save_wrapped_key_checked(&db, wrong, &key, pp.into()).await.is_err());
+        let kept = load_wrapped_key(&db).await.unwrap().unwrap();
+        assert_eq!(kept.unwrap(pp).unwrap().key_id(), key.key_id());
     }
 }

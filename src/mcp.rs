@@ -768,8 +768,37 @@ async fn run_reporting(
     }
 }
 
+/// Logs a call whose client went away while it ran (its future dropped): it may have used the
+/// shared quota, so it counts toward the daily limits like any other. Disarmed once the call has
+/// its result, which is logged instead.
+struct Unfinished {
+    /// Where the call is logged.
+    db: db::Db,
+    /// The log entry, but for its duration and size; `None` once disarmed.
+    entry: Option<UsageEntry>,
+    /// When the call started.
+    started: Instant,
+    /// What the call received, when it is metered.
+    meter: Option<Arc<progress::Meter>>,
+}
+
+impl Drop for Unfinished {
+    fn drop(&mut self) {
+        let Some(mut entry) = self.entry.take() else { return };
+        let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
+        entry.duration_ms = self.started.elapsed().as_millis() as i64;
+        entry.bytes = self.meter.as_ref().map_or(0, |m| m.bytes(tools::EPO_OPS.name));
+        let db = self.db.clone();
+        rt.spawn(async move {
+            if let Err(e) = db.log_usage(entry).await {
+                tracing::error!("failed to log usage: {e:#}");
+            }
+        });
+    }
+}
+
 /// Permission and limit checks, the OPS call itself, and usage logging.
-async fn call_tool(
+pub(crate) async fn call_tool(
     state: &AppState,
     user: &User,
     tool: &'static tools::ToolDef,
@@ -804,8 +833,11 @@ async fn call_tool(
         }
     }
     // Counted from here, so that calls running at the same time count against the daily limits.
-    let (_running, others_running) = state.limiter.start(user.id);
-    let token_running = token.map(|t| state.limiter.start(token_slot(t.id)));
+    // A call that only waits for a portfolio job is none, and must reach a job that used up a limit.
+    let waits = crate::portfolio::waits_for_job(tool.name, &args);
+    let account_running = (!waits).then(|| state.limiter.start(user.id));
+    let others_running = account_running.as_ref().map_or(0, |r| r.1);
+    let token_running = token.filter(|_| !waits).map(|t| state.limiter.start(token_slot(t.id)));
     let token_others = token_running.as_ref().map_or(0, |r| r.1);
 
     if !tools::may_call(&|n| user.may_use(n), tool, &state.results) {
@@ -822,7 +854,7 @@ async fn call_tool(
         token.map(|t| ("key", t.daily_requests, t.daily_bytes, token_others)),
     ];
     for (whose, daily_requests, daily_bytes, running) in scopes.into_iter().flatten() {
-        if daily_requests.is_none() && daily_bytes.is_none() {
+        if waits || (daily_requests.is_none() && daily_bytes.is_none()) {
             continue;
         }
         let today = match (whose, token) {
@@ -881,6 +913,22 @@ async fn call_tool(
         }
     }
     taken.into_iter().for_each(Slot::keep);
+    let mut unfinished = Unfinished {
+        db: state.db.clone(),
+        entry: Some(UsageEntry {
+            user_id: user.id,
+            token_id: token.map(|t| t.id),
+            ts: db::now(),
+            tool: tool.name.to_string(),
+            outcome: if waits { Outcome::Job } else { Outcome::Error },
+            bytes: 0,
+            duration_ms: 0,
+            detail: Some("cancelled by the client".into()),
+        }),
+        started,
+        // A portfolio job shares its call's meter and logs its own data.
+        meter: progress::meter().filter(|_| tool.name != "portfolio_stats"),
+    };
 
     let mut unknown_cpc = Vec::new();
     let limits = response_limits(state, user);
@@ -923,6 +971,7 @@ async fn call_tool(
     let may_reach = |id: &str| user.may_reach(id);
     let caller = tools::Caller {
         user_id: user.id,
+        token_id: token.map(|t| t.id),
         limits: &limits,
         results: &state.results,
         families: &state.families,
@@ -939,6 +988,7 @@ async fn call_tool(
     let result =
         tools::call(&state.sources.ops, &state.titles, tool, &args, &caller, &mut unknown_cpc)
             .await;
+    unfinished.entry = None;
     if !unknown_cpc.is_empty() {
         let rows =
             unknown_cpc.into_iter().map(|u| (u.symbol, u.nearest, u.in_title_index)).collect();
@@ -948,7 +998,11 @@ async fn call_tool(
     }
     match result {
         Ok(out) => {
-            log(Outcome::Ok, out.bytes, out.detail).await;
+            let (outcome, detail) = match waits {
+                true => (Outcome::Job, Some("waited for the job".into())),
+                false => (Outcome::Ok, out.detail),
+            };
+            log(outcome, out.bytes, detail).await;
             let mut result = json!({ "content": out.content, "isError": false });
             // The same JSON as the text block, which stays for clients before structured output.
             if crate::outputs::schema(tool.name).is_some() {

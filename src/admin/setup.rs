@@ -6,7 +6,7 @@
 //! The wizard is protected by a one-time setup code written to the server log, so that someone
 //! who reaches a fresh instance before its owner cannot claim it.
 
-use super::views::{flash_box, icon, layout};
+use super::views::{flash_box, icon, layout, pre_escaped};
 use crate::account;
 use crate::secrets::{self, Cipher, KeySource, WrappedKey};
 use axum::{
@@ -16,7 +16,7 @@ use axum::{
     routing::get,
     Form, Router,
 };
-use maud::{html, Markup, PreEscaped};
+use maud::{html, Html as Markup};
 use serde::Deserialize;
 use std::sync::Arc;
 use std::time::Duration;
@@ -549,7 +549,7 @@ pub(super) fn totp_enrol(secret: &str, username: &str) -> Markup {
     html! {
         p { "Scan this code with an authenticator app (Aegis, Google Authenticator, 1Password, …), "
             "or enter the secret by hand, then type the 6-digit code it shows." }
-        div.qr { (PreEscaped(account::qr_svg(&uri))) }
+        div.qr { (pre_escaped(account::qr_svg(&uri))) }
         p.muted { "Secret: " code.mono style="user-select:all" { (secret) } }
         label for="otp" { "Code" }
         input #otp type="text" name="code" inputmode="numeric" pattern="[0-9 ]{6,7}" maxlength="7" autocomplete="one-time-code" required autofocus;
