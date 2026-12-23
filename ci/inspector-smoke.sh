@@ -5,7 +5,8 @@
 # Starts the server binary on a scratch database without OPS credentials. Through the web pages,
 # as people would, the admin creates an account, the account chooses its password with the setup
 # link and creates a token; then the token's key lists tools and prompts and calls a tool. No call
-# reaches OPS, so no EPO credentials are needed.
+# reaches OPS, so no EPO credentials are needed. Then the `admin` commands set up another account
+# and token beside the running server, and SIGTERM stops it.
 #
 #   ci/inspector-smoke.sh [path/to/anteria-server]     (default: target/release/anteria-server)
 set -euo pipefail
@@ -128,6 +129,24 @@ if npx -y "$INSPECTOR" --cli "$BASE/mcp" --transport http --header "Authorizatio
      --method tools/list >/dev/null 2>&1; then
   fail "tools/list with a wrong key succeeded"
 fi
+
+echo "== admin commands, beside the running server"
+printf 'ANTERIA_DATABASE=%s\nANTERIA_KEY_FILE=%s\n' "$WORK/anteria.db" "$WORK/anteria.key" >"$WORK/anteria.env"
+admin() { "$BIN" admin "$@" --env "$WORK/anteria.env"; }
+admin account ensure ci-cli | jq -e '.changed' >/dev/null || fail "account ensure changed nothing"
+(umask 077; admin token new-key >"$WORK/token.key")
+admin token ensure --account ci-cli --name smoke --key-file "$WORK/token.key" | jq -e '.changed' >/dev/null \
+  || fail "token ensure changed nothing"
+admin token ensure --account ci-cli --name smoke --key-file "$WORK/token.key" | jq -e '.changed == false' >/dev/null \
+  || fail "token ensure is not repeatable"
+KEY=$(cat "$WORK/token.key")
+rpc tools/list '{}' | jq -e '.result.tools | length > 0' >/dev/null \
+  || fail "the running server does not accept the new token"
+admin backup "$WORK/backups" | jq -e '.file' >/dev/null || fail "backup"
+admin status | jq -e '.admin and .master_key == "key file"' >/dev/null || fail "status"
+STATUS=0
+admin nonsense 2>/dev/null || STATUS=$?
+[[ "$STATUS" == 2 ]] || fail "wrong usage should exit 2, not $STATUS"
 
 echo "== SIGTERM (what systemd sends) stops the server cleanly"
 kill -TERM "$SERVER_PID"

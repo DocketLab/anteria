@@ -10,6 +10,7 @@ mod admin;
 mod arxiv_local;
 mod biblio;
 mod cache;
+mod cli;
 mod config;
 mod contact;
 mod cpc;
@@ -204,6 +205,9 @@ fn log_filter(rust_log: Option<String>) -> tracing_subscriber::EnvFilter {
 /// Runs `program` (see `desktop::Program`): the `anteria` and `anteria-server` binaries.
 pub fn start(program: desktop::Program) -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if program == desktop::Program::Server && args.first().is_some_and(|a| a == "admin") {
+        return cli::run(&args[1..]);
+    }
     let env: Vec<(String, String)> = std::env::vars().collect();
     let launch = match desktop::launch(program, &args, &env, desktop::db_in_current_dir()) {
         Ok(l) => l,

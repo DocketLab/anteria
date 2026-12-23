@@ -222,6 +222,11 @@ impl TitleIndex {
     }
 }
 
+/// The CPC version of a title list ZIP, such as "2026.08".
+pub fn zip_version(zip: &[u8]) -> Result<String> {
+    Ok(read_title_zip(zip)?.0)
+}
+
 /// Download `CPCTitleList{YYYYMM}.zip` for a version such as "2026.08".
 pub async fn download(version: &str) -> Result<Vec<u8>> {
     let v = version.trim();

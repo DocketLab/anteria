@@ -1401,6 +1401,23 @@ impl Db {
         .await
     }
 
+    /// Give a token another key, keeping everything else.
+    pub async fn set_token_key(&self, id: i64, key_hash: String, key_prefix: String) -> Result<()> {
+        self.call(move |c| {
+            c.execute(
+                "UPDATE tokens SET key_hash = ?2, key_prefix = ?3, updated_at = ?4 WHERE id = ?1",
+                params![id, key_hash, key_prefix, now()],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// A consistent copy of the database, taken while it is in use, into the empty file `path`.
+    pub async fn copy_to(&self, path: String) -> Result<()> {
+        self.call(move |c| c.execute("VACUUM INTO ?1", params![path]).map(|_| ())).await
+    }
+
     /// Change a token of `user_id` (a token of another account is left alone: false).
     pub async fn update_token(&self, user_id: i64, id: i64, f: TokenFields) -> Result<bool> {
         self.call(move |c| {

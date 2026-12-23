@@ -246,6 +246,12 @@ pub async fn save_wrapped_key(db: &crate::db::Db, w: &WrappedKey) -> Result<()> 
     db.set_setting(WRAPPED_KEY, serde_json::to_string(w)?).await
 }
 
+/// Whether an API key, consumer key or secret looks like one: printable ASCII without spaces, at
+/// most 256 characters.
+pub fn valid_credential(v: &str) -> bool {
+    !v.is_empty() && v.len() <= 256 && v.chars().all(|c| c.is_ascii_graphic())
+}
+
 // ----- OPS credentials --------------------------------------------------------
 
 /// Setting holding the OPS consumer key and secret, sealed, as JSON `crate::ops::Credentials`.
