@@ -47,7 +47,7 @@ async fn choices(state: &AppState, account: &User) -> Result<TokenChoices, Respo
 }
 
 /// The form showing a stored token.
-fn form_from_token(t: &Token) -> TokenForm {
+pub(crate) fn form_from_token(t: &Token) -> TokenForm {
     TokenForm {
         name: t.name.clone(),
         enabled: t.enabled,
@@ -100,7 +100,7 @@ fn form_from_post(form: &HashMap<String, String>, c: &TokenChoices) -> TokenForm
 
 /// The fields to store, or what is wrong. A limit may not be above the account's: it would
 /// never apply.
-fn validate(
+pub(crate) fn validate(
     f: &TokenForm,
     account: &User,
     c: &TokenChoices,

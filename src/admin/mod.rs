@@ -13,6 +13,10 @@ mod signin;
 mod tokens;
 mod views;
 
+// The account and token forms' checks, which `anteria-server admin` applies too.
+pub(crate) use tokens::{form_from_token, validate as validate_token};
+pub(crate) use views::{TokenChoices, TokenForm};
+
 use crate::contact::Asker;
 use crate::db::{self, User, UserFields};
 use crate::sources::Provider;
@@ -1086,7 +1090,7 @@ impl UserForm {
     }
 
     /// The form showing account `u`.
-    fn from_user(u: &User) -> Self {
+    pub(crate) fn from_user(u: &User) -> Self {
         Self {
             name: u.name.clone(),
             email: u.email.clone().unwrap_or_default(),
@@ -1142,7 +1146,7 @@ impl UserForm {
     }
 
     /// The account fields to store, or what is wrong with the form.
-    fn validate(&self) -> Result<UserFields, Vec<String>> {
+    pub(crate) fn validate(&self) -> Result<UserFields, Vec<String>> {
         let mut errors = vec![];
         if let Err(e) = crate::account::check_username(&self.name) {
             errors.push(format!("Name: {e}; it is also the sign-in name."));
