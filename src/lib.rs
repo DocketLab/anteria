@@ -272,6 +272,28 @@ pub fn start(program: desktop::Program) -> std::process::ExitCode {
     }
 }
 
+/// Returns when the server is asked to stop: Ctrl-C, or on Unix also `SIGTERM`, which is what
+/// service managers (`systemctl stop`, `docker stop`) send.
+async fn stop_requested() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        match signal(SignalKind::terminate()) {
+            Ok(mut terminate) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = terminate.recv() => {}
+                }
+                tracing::info!("stopping: finishing the requests in progress");
+                return;
+            }
+            Err(e) => tracing::warn!("cannot listen for SIGTERM: {e}"),
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
+    tracing::info!("stopping: finishing the requests in progress");
+}
+
 /// The server. `desktop` is the data folder in desktop mode (see `desktop`).
 async fn run(desktop: Option<std::path::PathBuf>) -> anyhow::Result<()> {
     let config = config::Config::from_env()?;
@@ -364,9 +386,7 @@ async fn run(desktop: Option<std::path::PathBuf>) -> anyhow::Result<()> {
             dispatch(slot.clone(), pre)
                 .into_make_service_with_connect_info::<std::net::SocketAddr>(),
         )
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        }),
+        .with_graceful_shutdown(stop_requested()),
     ));
     if let Some(dir) = &desktop {
         println!("{}", desktop::banner(config.bind, dir));

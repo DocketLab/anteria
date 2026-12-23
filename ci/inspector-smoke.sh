@@ -129,5 +129,12 @@ if npx -y "$INSPECTOR" --cli "$BASE/mcp" --transport http --header "Authorizatio
   fail "tools/list with a wrong key succeeded"
 fi
 
+echo "== SIGTERM (what systemd sends) stops the server cleanly"
+kill -TERM "$SERVER_PID"
+STATUS=0
+wait "$SERVER_PID" || STATUS=$?
+SERVER_PID=
+[[ "$STATUS" == 0 ]] || fail "the server exited with status $STATUS on SIGTERM"
+
 FAILED=0
 echo "inspector smoke test passed"
