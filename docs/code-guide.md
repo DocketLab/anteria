@@ -79,7 +79,7 @@ cargo doc --no-deps --document-private-items --open
 | `lib.rs` | ~490 + tests | `AppState`, the HTTP app (`app`), security headers, startup (`start`, `run`), background tasks. Most of the end-to-end tests are here too. |
 | `desktop.rs` | 370 | Server or desktop mode, data folder, opening the browser, `--env FILE`. |
 | `config.rs` | 270 | `ANTERIA_*` variables, read once. |
-| `cli.rs` | 850 | `anteria-server admin`: setup and backup without a browser (see [admin commands](admin-cli.md)). |
+| `cli.rs` | 1200 | `anteria-server admin`: setup and backup without a browser (see [admin commands](admin-cli.md)). |
 
 ### MCP protocol
 

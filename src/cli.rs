@@ -5,10 +5,12 @@
 //! can read those files may run them. Each one can be repeated, says whether it changed anything,
 //! never deletes, and takes secrets from a file or stdin, never from the command line.
 
-use crate::db::{self, Db, TokenFields};
+use crate::admin::{self, TokenChoices, TokenForm, UserForm};
+use crate::db::{self, Db, Token, User};
 use crate::secrets::{self, Cipher};
 use crate::sources::Provider;
-use crate::{account, config, contact, cpc_titles, desktop, mcp, tools};
+use crate::tools::Needs;
+use crate::{account, config, contact, cpc_titles, desktop, mcp, server_tools, tools, trust};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -20,17 +22,27 @@ use std::process::ExitCode;
 const USAGE: &str = "usage: anteria-server admin <command> [--env FILE]
 
   init --username NAME --password-file F   create the first admin (and the key file)
-  source set SOURCE --secret-file F        store a source's key; SOURCE is ops, uspto, brave,
-                                           openalex or core (ops: key on line 1, secret on line 2)
+  source set SOURCE --secret-file F        store a source's key; SOURCE is epo_ops, uspto,
+                                           brave, openalex or core (epo_ops: consumer key on
+                                           line 1, secret on line 2)
   source list                              which sources have a key
-  account ensure NAME [--tools a,b] [--services a,b] [--update]
-                                           create an ordinary account, without a password
+  tool list                                the tools, their services, whether the server has them on
+  service list                             the services, their keys and trusted marks
+  account list                             every account with its rules and tokens (no key)
+  account show NAME                        one account
+  account ensure NAME [rules] [--update]   create an ordinary account, without a password
   token new-key                            print a new random token key
-  token ensure --account NAME --name TOKEN --key-file F [--replace]
-                                           create a token with the key in F
+  token ensure --account NAME --name TOKEN --key-file F [rules] [--expires DATE] [--update]
+               [--replace]                 create a token with the key in F
   cpc load (--version 2026.08 | --zip F)   build the CPC title index
   backup DIR                               consistent copy of the database into DIR
   status                                   what is set up
+
+Rules, for an account or a token (one left out is not touched; a new one has no limit):
+  --tools a,b | all            --services a,b | all        --trusted-only true|false
+  --rate-per-minute N | none   --daily-requests N | none   --daily-mb N | none
+  --max-chars N | none         --expires YYYY-MM-DD | none (tokens only)
+Changing a rule of an existing account or token needs --update.
 
 A file given as - is read from stdin. The answer is one JSON line; the exit status is 0 (done or
 nothing to do), 1 (failed or refused) or 2 (wrong usage).";
@@ -45,6 +57,38 @@ struct Paths {
     cpc_titles: PathBuf,
     key_file: String,
     master_key: Option<String>,
+    /// The server's default and ceiling for the size of a response, which `--max-chars` obeys.
+    response_chars: (usize, usize),
+}
+
+/// The rules given on the command line, as typed; `None`: not given, so not touched.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Rules {
+    tools: Option<String>,
+    services: Option<String>,
+    trusted_only: Option<bool>,
+    rate_per_minute: Option<String>,
+    daily_requests: Option<String>,
+    daily_mb: Option<String>,
+    max_chars: Option<String>,
+    /// Tokens only.
+    expires: Option<String>,
+}
+
+/// The rules of an account or a token, as their forms in the web UI hold them.
+#[derive(Clone, Debug)]
+struct Grant {
+    /// `None`: all.
+    tools: Option<Vec<String>>,
+    /// `None`: all.
+    services: Option<Vec<String>>,
+    trusted_only: bool,
+    /// Empty for none, as the other limits.
+    rate_per_minute: String,
+    daily_requests: String,
+    daily_mb: String,
+    max_chars: String,
+    expires: String,
 }
 
 /// A parsed command line.
@@ -59,10 +103,15 @@ enum Command {
         secret_file: String,
     },
     SourceList,
+    ToolList,
+    ServiceList,
+    AccountList,
+    AccountShow {
+        name: String,
+    },
     AccountEnsure {
         name: String,
-        tools: Option<Vec<String>>,
-        services: Option<Vec<String>>,
+        rules: Rules,
         update: bool,
     },
     NewKey,
@@ -70,6 +119,8 @@ enum Command {
         account: String,
         name: String,
         key_file: String,
+        rules: Rules,
+        update: bool,
         replace: bool,
     },
     CpcLoad {
@@ -91,7 +142,7 @@ enum Source {
 
 impl Source {
     fn parse(s: &str) -> Option<Self> {
-        if s == "ops" {
+        if s == tools::EPO_OPS.id {
             return Some(Self::Ops);
         }
         Provider::ALL.into_iter().find(|p| p.slug() == s).map(Self::Keyed)
@@ -99,7 +150,7 @@ impl Source {
 
     fn slug(self) -> &'static str {
         match self {
-            Self::Ops => "ops",
+            Self::Ops => tools::EPO_OPS.id,
             Self::Keyed(p) => p.slug(),
         }
     }
@@ -153,6 +204,26 @@ impl Args {
         self.take(name).ok_or_else(|| format!("--{name} is required"))
     }
 
+    /// The rules options, `--expires` apart.
+    fn rules(&mut self) -> Result<Rules, String> {
+        let trusted_only = match self.take("trusted-only").as_deref() {
+            None => None,
+            Some("true") => Some(true),
+            Some("false") => Some(false),
+            Some(_) => return Err("--trusted-only takes true or false".to_string()),
+        };
+        Ok(Rules {
+            tools: self.take("tools"),
+            services: self.take("services"),
+            trusted_only,
+            rate_per_minute: self.take("rate-per-minute"),
+            daily_requests: self.take("daily-requests"),
+            daily_mb: self.take("daily-mb"),
+            max_chars: self.take("max-chars"),
+            expires: None,
+        })
+    }
+
     fn flag(&mut self, name: &str) -> bool {
         let before = self.flags.len();
         self.flags.retain(|f| f != name);
@@ -166,9 +237,6 @@ fn parse(args: &[String]) -> Result<(Command, Option<String>), String> {
     let env = a.take("env");
     let words = std::mem::take(&mut a.words);
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    let list = |v: Option<String>| {
-        v.map(|v| v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect())
-    };
     let command = match words.as_slice() {
         ["init"] => {
             Command::Init { username: a.need("username")?, password_file: a.need("password-file")? }
@@ -178,10 +246,13 @@ fn parse(args: &[String]) -> Result<(Command, Option<String>), String> {
             secret_file: a.need("secret-file")?,
         },
         ["source", "list"] => Command::SourceList,
+        ["tool", "list"] => Command::ToolList,
+        ["service", "list"] => Command::ServiceList,
+        ["account", "list"] => Command::AccountList,
+        ["account", "show", name] => Command::AccountShow { name: name.to_string() },
         ["account", "ensure", name] => Command::AccountEnsure {
             name: name.to_string(),
-            tools: list(a.take("tools")),
-            services: list(a.take("services")),
+            rules: a.rules()?,
             update: a.flag("update"),
         },
         ["token", "new-key"] => Command::NewKey,
@@ -189,6 +260,8 @@ fn parse(args: &[String]) -> Result<(Command, Option<String>), String> {
             account: a.need("account")?,
             name: a.need("name")?,
             key_file: a.need("key-file")?,
+            rules: Rules { expires: a.take("expires"), ..a.rules()? },
+            update: a.flag("update"),
             replace: a.flag("replace"),
         },
         ["cpc", "load"] => {
@@ -236,6 +309,7 @@ pub fn run(args: &[String]) -> ExitCode {
             cpc_titles: c.cpc_titles_path.into(),
             key_file: c.key_file,
             master_key: c.master_key,
+            response_chars: (c.max_response_chars, c.max_response_chars_ceiling),
         };
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
         runtime.block_on(execute(command, &paths)).map(Some)
@@ -356,20 +430,229 @@ fn check_secret(v: &str) -> Result<()> {
     Ok(())
 }
 
-/// The names given, checked against those that exist.
-fn known(names: &[String], all: &[&str], what: &str) -> Result<Vec<String>> {
-    if let Some(n) = names.iter().find(|n| !all.contains(&n.as_str())) {
+/// The names in a `--tools` or `--services` list, checked against those that exist; `None`: all.
+fn names(value: &str, all: &[&str], what: &str) -> Result<Option<Vec<String>>> {
+    if value.trim() == "all" {
+        return Ok(None);
+    }
+    let list: BTreeSet<&str> = value.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+    if let Some(n) = list.iter().find(|n| !all.contains(n)) {
         bail!("unknown {what} {n:?}; known: {}", all.join(", "));
     }
-    if names.is_empty() {
-        bail!("give at least one {what}, or leave the option out for all");
+    if list.is_empty() {
+        bail!("give at least one {what}, or all");
     }
-    Ok(names.iter().cloned().collect::<BTreeSet<_>>().into_iter().collect())
+    Ok(Some(list.into_iter().map(String::from).collect()))
 }
 
-/// Whether two lists hold the same names.
-fn same(a: &[String], b: &[String]) -> bool {
-    a.iter().collect::<BTreeSet<_>>() == b.iter().collect::<BTreeSet<_>>()
+/// A limit as the web forms show it, so that the same value written another way is not a change.
+fn limit(value: &str) -> String {
+    match value.trim() {
+        "none" => String::new(),
+        v => v.parse::<i64>().map_or_else(|_| v.to_string(), |n| n.to_string()),
+    }
+}
+
+/// [`limit`] for MB, which are stored as bytes.
+fn megabytes(value: &str) -> String {
+    match value.trim() {
+        "none" => String::new(),
+        v => match v.parse::<f64>() {
+            Ok(mb) if mb > 0.0 && mb < 10_000_000.0 => {
+                ((mb * 1_048_576.0).round() / 1_048_576.0).to_string()
+            }
+            _ => v.to_string(),
+        },
+    }
+}
+
+/// Whether two lists hold the same names (`None`: all).
+fn same(a: &Option<Vec<String>>, b: &Option<Vec<String>>) -> bool {
+    let set = |l: &Option<Vec<String>>| {
+        l.as_ref().map(|l| l.iter().cloned().collect::<BTreeSet<String>>())
+    };
+    set(a) == set(b)
+}
+
+impl Grant {
+    /// A new account or token: everything, without limits.
+    fn open() -> Self {
+        Self {
+            tools: None,
+            services: None,
+            trusted_only: false,
+            rate_per_minute: String::new(),
+            daily_requests: String::new(),
+            daily_mb: String::new(),
+            max_chars: String::new(),
+            expires: String::new(),
+        }
+    }
+
+    /// These rules with those given in their place.
+    fn with(&self, r: &Rules) -> Result<Self> {
+        let all_tools: Vec<&str> = tools::catalog().iter().map(|t| t.name).collect();
+        let all_services: Vec<&str> = tools::EXTERNAL_SERVICES.iter().map(|s| s.id).collect();
+        let mut g = self.clone();
+        if let Some(v) = &r.tools {
+            g.tools = names(v, &all_tools, "tool")?;
+        }
+        if let Some(v) = &r.services {
+            g.services = names(v, &all_services, "service")?;
+        }
+        if let Some(v) = r.trusted_only {
+            g.trusted_only = v;
+        }
+        for (field, value) in [
+            (&mut g.rate_per_minute, &r.rate_per_minute),
+            (&mut g.daily_requests, &r.daily_requests),
+            (&mut g.max_chars, &r.max_chars),
+        ] {
+            if let Some(v) = value {
+                *field = limit(v);
+            }
+        }
+        if let Some(v) = &r.daily_mb {
+            g.daily_mb = megabytes(v);
+        }
+        if let Some(v) = &r.expires {
+            g.expires = if v == "none" { String::new() } else { v.clone() };
+        }
+        Ok(g)
+    }
+
+    fn differs(&self, o: &Self) -> bool {
+        !same(&self.tools, &o.tools)
+            || !same(&self.services, &o.services)
+            || self.trusted_only != o.trusted_only
+            || self.rate_per_minute != o.rate_per_minute
+            || self.daily_requests != o.daily_requests
+            || self.daily_mb != o.daily_mb
+            || self.max_chars != o.max_chars
+            || self.expires != o.expires
+    }
+
+    /// An account lists its tools even when it has all of them.
+    fn of_account(u: &User) -> Self {
+        let f = UserForm::from_user(u);
+        Self {
+            tools: Some(f.tools),
+            services: u.allowed_services.clone(),
+            trusted_only: f.trusted_only,
+            rate_per_minute: f.rate_per_minute,
+            daily_requests: f.daily_requests,
+            daily_mb: f.daily_mb,
+            max_chars: f.max_chars,
+            expires: String::new(),
+        }
+    }
+
+    fn of_token(t: &Token) -> Self {
+        let f = admin::form_from_token(t);
+        Self {
+            tools: t.allowed_tools.clone(),
+            services: t.allowed_services.clone(),
+            trusted_only: f.trusted_only,
+            rate_per_minute: f.rate_per_minute,
+            daily_requests: f.daily_requests,
+            daily_mb: f.daily_mb,
+            max_chars: f.max_chars,
+            expires: f.expires,
+        }
+    }
+}
+
+/// The web forms drop what could not work; a command asked for it by name is refused instead.
+fn check_kept(
+    asked: &Option<String>,
+    wanted: &Option<Vec<String>>,
+    kept: Option<&[String]>,
+    why: &str,
+) -> Result<()> {
+    if let (Some(_), Some(wanted), Some(kept)) = (asked, wanted, kept) {
+        let dropped: Vec<&str> =
+            wanted.iter().filter(|w| !kept.contains(w)).map(String::as_str).collect();
+        if !dropped.is_empty() {
+            bail!("{}: {why}", dropped.join(", "));
+        }
+    }
+    Ok(())
+}
+
+const UNRUNNABLE: &str = "cannot work with the services chosen";
+const UNTRUSTED: &str = "not marked as trusted";
+
+/// The account fields for these rules, checked as the web UI's account form checks them.
+fn account_fields(
+    mut form: UserForm,
+    g: &Grant,
+    r: &Rules,
+    paths: &Paths,
+    marks: trust::Marks,
+) -> Result<db::UserFields> {
+    form.tools = g.tools.clone().unwrap_or_else(tools::all_names);
+    form.all_services = g.services.is_none();
+    form.services = g.services.clone().unwrap_or_default();
+    form.trusted_only = g.trusted_only;
+    form.rate_per_minute = g.rate_per_minute.clone();
+    form.daily_requests = g.daily_requests.clone();
+    form.daily_mb = g.daily_mb.clone();
+    form.max_chars = g.max_chars.clone();
+    form.server_limits = paths.response_chars;
+    form.marks = marks;
+    let f = form.validate().map_err(|e| anyhow::anyhow!("{}", e.join(" ")))?;
+    check_kept(&r.services, &g.services, f.allowed_services.as_deref(), UNTRUSTED)?;
+    check_kept(&r.tools, &g.tools, Some(&f.allowed_tools), UNRUNNABLE)?;
+    Ok(f)
+}
+
+/// The token fields for these rules, checked as the web UI's token form checks them: within the
+/// account's. `old` is the token being changed.
+fn token_fields(
+    name: &str,
+    old: Option<&Token>,
+    g: &Grant,
+    r: &Rules,
+    account: &User,
+    marks: trust::Marks,
+) -> Result<db::TokenFields> {
+    let reach =
+        tools::grant_reach(account.allowed_services.as_deref(), account.trusted_only, &marks);
+    let services: Vec<_> = tools::EXTERNAL_SERVICES.iter().copied().filter(|s| reach(s)).collect();
+    let tools: Vec<_> = tools::catalog()
+        .iter()
+        .filter(|t| account.allowed_tools.iter().any(|n| n == t.name))
+        .collect();
+    drop(reach);
+    let offered_tools: Vec<String> = tools.iter().map(|t| t.name.to_string()).collect();
+    let offered_services: Vec<String> = services.iter().map(|s| s.id.to_string()).collect();
+    check_kept(&r.tools, &g.tools, Some(&offered_tools), "not among the account's tools")?;
+    check_kept(&r.services, &g.services, Some(&offered_services), "out of the account's reach")?;
+    // An expiry that stays is not checked again: it may be past.
+    let kept_expiry = old.filter(|_| r.expires.is_none()).map(|t| t.expires_at);
+    let form = TokenForm {
+        name: name.to_string(),
+        enabled: old.is_none_or(|t| t.enabled),
+        expires: if kept_expiry.is_some() { String::new() } else { g.expires.clone() },
+        same_tools: g.tools.is_none(),
+        tools: g.tools.iter().flatten().filter(|n| offered_tools.contains(n)).cloned().collect(),
+        same_services: g.services.is_none(),
+        services: g.services.clone().unwrap_or_default(),
+        trusted_only: g.trusted_only,
+        rate_per_minute: g.rate_per_minute.clone(),
+        daily_requests: g.daily_requests.clone(),
+        daily_mb: g.daily_mb.clone(),
+        max_chars: g.max_chars.clone(),
+    };
+    let choices = TokenChoices { tools, services, marks };
+    let mut f = admin::validate_token(&form, account, &choices, db::now())
+        .map_err(|e| anyhow::anyhow!("{}", e.join(" ")))?;
+    if let Some(e) = kept_expiry {
+        f.expires_at = e;
+    }
+    check_kept(&r.services, &g.services, f.allowed_services.as_deref(), UNTRUSTED)?;
+    check_kept(&r.tools, &g.tools, f.allowed_tools.as_deref(), UNRUNNABLE)?;
+    Ok(f)
 }
 
 /// Does `command`, and answers with what to print.
@@ -381,12 +664,16 @@ async fn execute(command: Command, paths: &Paths) -> Result<Value> {
             let db = open_db(paths, false)?;
             Ok(json!({ "changed": false, "sources": stored_sources(&db).await? }))
         }
-        Command::AccountEnsure { name, tools, services, update } => {
-            account_ensure(paths, &name, tools, services, update).await
+        Command::ToolList => tool_list(paths).await,
+        Command::ServiceList => service_list(paths).await,
+        Command::AccountList => account_list(paths).await,
+        Command::AccountShow { name } => account_show(paths, &name).await,
+        Command::AccountEnsure { name, rules, update } => {
+            account_ensure(paths, &name, &rules, update).await
         }
         Command::NewKey => bail!("answered before the settings are read"),
-        Command::TokenEnsure { account, name, key_file, replace } => {
-            token_ensure(paths, &account, &name, &key_file, replace).await
+        Command::TokenEnsure { account, name, key_file, rules, update, replace } => {
+            token_ensure(paths, &account, &name, &key_file, &rules, update, replace).await
         }
         Command::CpcLoad { version, zip } => {
             cpc_load(paths, version, zip, cpc_titles::MIN_ROWS).await
@@ -470,66 +757,135 @@ async fn stored_sources(db: &Db) -> Result<Vec<&'static str>> {
     Ok(stored)
 }
 
-async fn account_ensure(
-    paths: &Paths,
-    name: &str,
-    wanted_tools: Option<Vec<String>>,
-    wanted_services: Option<Vec<String>>,
-    update: bool,
-) -> Result<Value> {
+async fn account_ensure(paths: &Paths, name: &str, rules: &Rules, update: bool) -> Result<Value> {
     account::check_username(name)?;
-    let all_tools: Vec<&str> = tools::catalog().iter().map(|t| t.name).collect();
-    let all_services: Vec<&str> = tools::EXTERNAL_SERVICES.iter().map(|s| s.id).collect();
-    let wanted_tools = wanted_tools.map(|t| known(&t, &all_tools, "tool")).transpose()?;
-    let wanted_services =
-        wanted_services.map(|s| known(&s, &all_services, "service")).transpose()?;
     let db = open_db(paths, false)?;
+    let marks = trust::load(&db).await?;
     let Some(found) = db.sign_in_by_name(name.to_string()).await? else {
         if db.name_taken(name.to_string(), None).await? {
             bail!("an account with this name in another case exists");
         }
-        let mut f = account::admin_fields(name);
-        f.is_admin = false;
-        if let Some(t) = wanted_tools {
-            f.allowed_tools = t;
-        }
-        f.allowed_services = wanted_services;
+        let form = UserForm { name: name.to_string(), enabled: true, ..Default::default() };
+        let f = account_fields(form, &Grant::open().with(rules)?, rules, paths, marks)?;
         let detail = format!("tools: {}", f.allowed_tools.join(", "));
         db.create_user(f).await?;
         db.audit(ACTOR, "create account", Some(name.to_string()), Some(detail)).await?;
         return Ok(json!({ "changed": true }));
     };
     let user = db.get_user(found.id).await?.context("the account has just been deleted")?;
-    let tools_differ = wanted_tools.as_ref().is_some_and(|t| !same(t, &user.allowed_tools));
-    let services_differ = wanted_services
-        .as_ref()
-        .is_some_and(|s| user.allowed_services.as_ref().is_none_or(|old| !same(s, old)));
-    if !tools_differ && !services_differ {
+    let old = Grant::of_account(&user);
+    let new = old.with(rules)?;
+    // "all" tools of an account: every tool there is.
+    let new = Grant { tools: Some(new.tools.clone().unwrap_or_else(tools::all_names)), ..new };
+    if !new.differs(&old) {
         return Ok(json!({ "changed": false }));
     }
     if !update {
-        bail!(
-            "the account {name:?} exists with other tools or services: pass --update to change it"
-        );
+        bail!("the account {name:?} exists with other rules: pass --update to change it");
     }
-    let f = db::UserFields {
-        name: user.name,
-        email: user.email,
-        notes: user.notes,
-        enabled: user.enabled,
-        is_admin: user.is_admin,
-        mfa_required: user.mfa_required,
-        allowed_tools: wanted_tools.unwrap_or(user.allowed_tools),
-        allowed_services: wanted_services.or(user.allowed_services),
-        trusted_only: user.trusted_only,
-        rate_per_minute: user.rate_per_minute,
-        daily_requests: user.daily_requests,
-        daily_bytes: user.daily_bytes,
-        max_response_chars: user.max_response_chars,
-    };
+    let f = account_fields(UserForm::from_user(&user), &new, rules, paths, marks)?;
     db.update_user(found.id, f).await?;
     db.audit(ACTOR, "update account", Some(name.to_string()), None).await?;
     Ok(json!({ "changed": true }))
+}
+
+async fn tool_list(paths: &Paths) -> Result<Value> {
+    let db = open_db(paths, false)?;
+    let off = server_tools::load(&db).await?;
+    let tools: Vec<Value> = tools::catalog()
+        .iter()
+        .map(|t| {
+            let services: Vec<&str> = t.external_services().iter().map(|s| s.id).collect();
+            json!({ "name": t.name, "services": services, "enabled": off.is_on(t.name) })
+        })
+        .collect();
+    Ok(json!({ "changed": false, "tools": tools }))
+}
+
+async fn service_list(paths: &Paths) -> Result<Value> {
+    let db = open_db(paths, false)?;
+    let marks = trust::load(&db).await?;
+    let stored = stored_sources(&db).await?;
+    let services: Vec<Value> = tools::EXTERNAL_SERVICES
+        .iter()
+        .map(|s| {
+            let source = match s.needs {
+                Needs::Credentials => Some(Source::Ops),
+                _ => s.key.map(Source::Keyed),
+            };
+            let key = match s.needs {
+                Needs::Nothing => "none",
+                Needs::OptionalKey => "optional",
+                Needs::Key | Needs::Credentials => "required",
+            };
+            json!({
+                "id": s.id,
+                "name": s.name,
+                "key": key,
+                "key_stored": source.is_some_and(|x| stored.contains(&x.slug())),
+                "trusted": marks.is_trusted(s),
+            })
+        })
+        .collect();
+    Ok(json!({ "changed": false, "services": services }))
+}
+
+/// The rules of an account or a token, named as the options that set them: `"all"` for every tool
+/// or service (a token: all its account's), null for no limit.
+fn rules_json(g: &Grant) -> serde_json::Map<String, Value> {
+    let list = |l: &Option<Vec<String>>| l.as_ref().map_or_else(|| json!("all"), |l| json!(l));
+    let number = |v: &str| v.parse::<i64>().map_or(Value::Null, |n| json!(n));
+    let mut m = serde_json::Map::new();
+    m.insert("tools".into(), list(&g.tools));
+    m.insert("services".into(), list(&g.services));
+    m.insert("trusted_only".into(), json!(g.trusted_only));
+    m.insert("rate_per_minute".into(), number(&g.rate_per_minute));
+    m.insert("daily_requests".into(), number(&g.daily_requests));
+    m.insert("daily_mb".into(), g.daily_mb.parse::<f64>().map_or(Value::Null, |n| json!(n)));
+    m.insert("max_chars".into(), number(&g.max_chars));
+    m
+}
+
+async fn account_json(db: &Db, user: &User) -> Result<Value> {
+    let mut a = rules_json(&Grant::of_account(user));
+    a.insert("name".into(), json!(user.name));
+    a.insert("admin".into(), json!(user.is_admin));
+    a.insert("enabled".into(), json!(user.enabled));
+    let tokens: Vec<Value> = db
+        .tokens_with_usage(user.id, db::start_of_utc_day())
+        .await?
+        .into_iter()
+        .map(|(t, _)| {
+            let g = Grant::of_token(&t);
+            let mut m = rules_json(&g);
+            m.insert("name".into(), json!(t.name));
+            m.insert("key_prefix".into(), json!(t.key_prefix));
+            m.insert("enabled".into(), json!(t.enabled));
+            m.insert("expires".into(), json!((!g.expires.is_empty()).then_some(g.expires)));
+            Value::Object(m)
+        })
+        .collect();
+    a.insert("tokens".into(), Value::Array(tokens));
+    Ok(Value::Object(a))
+}
+
+async fn account_list(paths: &Paths) -> Result<Value> {
+    let db = open_db(paths, false)?;
+    let mut accounts = vec![];
+    for (user, _) in db.users_with_quota_usage().await? {
+        accounts.push(account_json(&db, &user).await?);
+    }
+    Ok(json!({ "changed": false, "accounts": accounts }))
+}
+
+async fn account_show(paths: &Paths, name: &str) -> Result<Value> {
+    let db = open_db(paths, false)?;
+    let found = db
+        .sign_in_by_name(name.to_string())
+        .await?
+        .with_context(|| format!("there is no account {name:?}"))?;
+    let user = db.get_user(found.id).await?.context("the account has just been deleted")?;
+    Ok(json!({ "changed": false, "account": account_json(&db, &user).await? }))
 }
 
 /// Whether `key` has the shape of the keys [`mcp::generate_key`] makes: nothing weaker is taken.
@@ -548,6 +904,8 @@ async fn token_ensure(
     account_name: &str,
     name: &str,
     key_file: &str,
+    rules: &Rules,
+    update: bool,
     replace: bool,
 ) -> Result<Value> {
     if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
@@ -558,39 +916,59 @@ async fn token_ensure(
     check_token_key(key)?;
     let (hash, prefix) = (mcp::hash_key(key), key[..14].to_string());
     let db = open_db(paths, false)?;
-    let user = db.sign_in_by_name(account_name.to_string()).await?.with_context(|| {
+    let found = db.sign_in_by_name(account_name.to_string()).await?.with_context(|| {
         format!("there is no account {account_name:?}: run `admin account ensure` first")
     })?;
-    if let Some((_, t)) = db.token_by_key_hash(hash.clone()).await? {
-        if t.user_id != user.id || t.name != name {
-            bail!("this key already belongs to another token");
-        }
+    let user = db.get_user(found.id).await?.context("the account has just been deleted")?;
+    let marks = trust::load(&db).await?;
+    // The token this key belongs to, else the one of this name.
+    let holder = db.token_by_key_hash(hash.clone()).await?.map(|(_, t)| t);
+    if holder.as_ref().is_some_and(|t| t.user_id != user.id || t.name != name) {
+        bail!("this key already belongs to another token");
+    }
+    let new_key = holder.is_none();
+    let existing = match holder {
+        Some(t) => Some(t),
+        None => db
+            .tokens_with_usage(user.id, db::start_of_utc_day())
+            .await?
+            .into_iter()
+            .map(|(t, _)| t)
+            .find(|t| t.name.eq_ignore_ascii_case(name)),
+    };
+    let detail = format!("{name} ({prefix}…)");
+    let Some(t) = existing else {
+        let g = Grant::open().with(rules)?;
+        let f = token_fields(name, None, &g, rules, &user, marks)?;
+        db.create_token(user.id, f, hash, prefix).await?;
+        db.audit(ACTOR, "create token", Some(account_name.to_string()), Some(detail)).await?;
+        return Ok(json!({ "changed": true }));
+    };
+    if new_key && !replace {
+        bail!("the token {name:?} exists with another key: pass --replace to change its key");
+    }
+    let old = Grant::of_token(&t);
+    let new = old.with(rules)?;
+    let changes = new.differs(&old);
+    if changes && !update {
+        bail!("the token {name:?} exists with other rules: pass --update to change it");
+    }
+    if !changes && !new_key {
         let usable = t.enabled && t.expires_at.is_none_or(|e| e > db::now());
         return Ok(json!({ "changed": false, "usable": usable }));
     }
-    let existing = db
-        .tokens_with_usage(user.id, db::start_of_utc_day())
-        .await?
-        .into_iter()
-        .map(|(t, _)| t)
-        .find(|t| t.name.eq_ignore_ascii_case(name));
-    let action = match existing {
-        Some(_) if !replace => {
-            bail!("the token {name:?} exists with another key: pass --replace to change its key")
-        }
-        // Its restrictions, set in the web UI, stay.
-        Some(t) => {
-            db.set_token_key(t.id, hash, prefix.clone()).await?;
-            "replace token key"
-        }
-        None => {
-            let f = TokenFields { name: name.to_string(), enabled: true, ..Default::default() };
-            db.create_token(user.id, f, hash, prefix.clone()).await?;
-            "create token"
-        }
-    };
-    let detail = format!("{name} ({prefix}…)");
-    db.audit(ACTOR, action, Some(account_name.to_string()), Some(detail)).await?;
+    // Checked before anything is written.
+    let fields =
+        changes.then(|| token_fields(&t.name, Some(&t), &new, rules, &user, marks)).transpose()?;
+    if new_key {
+        db.set_token_key(t.id, hash, prefix).await?;
+        let account = Some(account_name.to_string());
+        db.audit(ACTOR, "replace token key", account, Some(detail.clone())).await?;
+    }
+    if let Some(f) = fields {
+        db.update_token(user.id, t.id, f).await?;
+        db.audit(ACTOR, "update token", Some(account_name.to_string()), Some(detail)).await?;
+    }
     Ok(json!({ "changed": true }))
 }
 
@@ -697,6 +1075,7 @@ mod tests {
                 cpc_titles: self.0.join("cpc-titles.db"),
                 key_file: self.0.join("anteria.key").display().to_string(),
                 master_key: None,
+                response_chars: (100_000, 100_000),
             }
         }
     }
@@ -758,13 +1137,13 @@ mod tests {
         let ops = s.file("ops", "consumer\nsecret\n");
         let brave = s.file("brave", "brave-key\n");
         for args in [
-            ["source", "set", "ops", "--secret-file", &ops],
+            ["source", "set", "epo_ops", "--secret-file", &ops],
             ["source", "set", "brave", "--secret-file", &brave],
         ] {
             assert_eq!(ok(&p, &args).await["changed"], true);
             assert_eq!(ok(&p, &args).await["changed"], false);
         }
-        assert_eq!(ok(&p, &["source", "list"]).await["sources"], json!(["ops", "brave"]));
+        assert_eq!(ok(&p, &["source", "list"]).await["sources"], json!(["epo_ops", "brave"]));
         let db = open_db(&p, false).unwrap();
         let c = cipher(&p, &db).await.unwrap();
         let creds = secrets::load_ops_credentials(&db, &c).await.unwrap().unwrap().0;
@@ -776,9 +1155,9 @@ mod tests {
         // Another master key must not be mixed in.
         let other = Paths { master_key: Some("A".repeat(43) + "="), ..p.clone() };
         let e = refused(&other, &["source", "set", "uspto", "--secret-file", &brave]).await;
-        assert!(e.contains("does not open the stored ops key"), "{e}");
+        assert!(e.contains("does not open the stored epo_ops key"), "{e}");
         let one = s.file("one", "only-one-line");
-        assert!(refused(&p, &["source", "set", "ops", "--secret-file", &one])
+        assert!(refused(&p, &["source", "set", "epo_ops", "--secret-file", &one])
             .await
             .contains("second"));
     }
@@ -819,6 +1198,140 @@ mod tests {
         let weak = s.file("weak", "anteria_password");
         let token = ["token", "ensure", "--account", "hermes", "--name", "w", "--key-file", &weak];
         assert!(refused(&p, &token).await.contains("new-key"));
+    }
+
+    /// The account or token rules as stored.
+    async fn stored(p: &Paths, key: &str) -> (User, Token) {
+        let db = open_db(p, false).unwrap();
+        db.token_by_key_hash(mcp::hash_key(key)).await.unwrap().unwrap()
+    }
+
+    #[tokio::test]
+    async fn rules_of_accounts_and_tokens() {
+        let s = Scratch::new();
+        let p = set_up(&s).await;
+        let account = [
+            "account",
+            "ensure",
+            "hermes",
+            "--tools",
+            "family,legal,published_search",
+            "--services",
+            "epo_ops",
+            "--rate-per-minute",
+            "30",
+            "--daily-requests",
+            "1000",
+            "--daily-mb",
+            "200",
+            "--max-chars",
+            "50000",
+        ];
+        assert_eq!(ok(&p, &account).await["changed"], true);
+        assert_eq!(ok(&p, &account).await["changed"], false);
+        let same = [
+            "account",
+            "ensure",
+            "hermes",
+            "--daily-mb",
+            "200.0",
+            "--tools",
+            "legal,family,published_search",
+        ];
+        assert_eq!(ok(&p, &same).await["changed"], false);
+
+        let key = mcp::generate_key().0;
+        let file = s.file("key", &key);
+        let base =
+            ["token", "ensure", "--account", "hermes", "--name", "agents", "--key-file", &file];
+        let with = |extra: &[&'static str]| [&base[..], extra].concat();
+        for (extra, why) in [
+            (&["--tools", "cpc_search"][..], "not among the account's tools"),
+            (&["--services", "brave"][..], "out of the account's reach"),
+            (&["--rate-per-minute", "31"][..], "at most the account's 30"),
+            (&["--daily-mb", "0"][..], "above 0"),
+            (&["--expires", "2000-01-01"][..], "after today"),
+        ] {
+            let e = refused(&p, &with(extra)).await;
+            assert!(e.contains(why), "{extra:?}: {e}");
+        }
+        let narrow = with(&[
+            "--tools",
+            "family",
+            "--services",
+            "epo_ops",
+            "--daily-requests",
+            "100",
+            "--expires",
+            "2999-01-01",
+        ]);
+        assert_eq!(ok(&p, &narrow).await["changed"], true);
+        assert_eq!(ok(&p, &narrow).await["changed"], false);
+        assert_eq!(ok(&p, &base).await["changed"], false, "rules left out are not touched");
+        let (u, t) = stored(&p, &key).await;
+        assert_eq!((u.rate_per_minute, u.daily_bytes), (Some(30), Some(200 * 1_048_576)));
+        assert_eq!(t.allowed_tools, Some(vec!["family".to_string()]));
+        assert_eq!((t.daily_requests, t.expires_at.is_some()), (Some(100), true));
+
+        let wider = with(&["--daily-requests", "none", "--tools", "all"]);
+        assert!(refused(&p, &wider).await.contains("--update"));
+        assert_eq!(ok(&p, &[&wider[..], &["--update"]].concat()).await["changed"], true);
+        let (_, t) = stored(&p, &key).await;
+        assert_eq!((t.allowed_tools, t.daily_requests), (None, None));
+        assert!(t.expires_at.is_some() && t.allowed_services.is_some(), "kept");
+
+        let lift = [
+            "account",
+            "ensure",
+            "hermes",
+            "--rate-per-minute",
+            "none",
+            "--services",
+            "all",
+            "--update",
+        ];
+        assert_eq!(ok(&p, &lift).await["changed"], true);
+        let (u, _) = stored(&p, &key).await;
+        assert_eq!(
+            (u.rate_per_minute, u.allowed_services, u.daily_requests),
+            (None, None, Some(1000))
+        );
+        let trusted = ["account", "ensure", "t", "--services", "epo_ops", "--trusted-only", "true"];
+        assert!(refused(&p, &trusted).await.contains("trusted"));
+    }
+
+    #[tokio::test]
+    async fn lists_and_show() {
+        let s = Scratch::new();
+        let p = set_up(&s).await;
+        let brave = s.file("brave", "brave-key");
+        ok(&p, &["source", "set", "brave", "--secret-file", &brave]).await;
+        let find = |v: &Value, k: &str, n: &str| {
+            v.as_array().unwrap().iter().find(|x| x[k] == n).unwrap().clone()
+        };
+        let tools = ok(&p, &["tool", "list"]).await["tools"].clone();
+        assert_eq!(find(&tools, "name", "family")["services"], json!(["epo_ops"]));
+        let services = ok(&p, &["service", "list"]).await["services"].clone();
+        let (b, o) = (find(&services, "id", "brave"), find(&services, "id", "epo_ops"));
+        assert_eq!(b["key_stored"], json!(true));
+        assert_eq!((&o["key_stored"], &o["key"]), (&json!(false), &json!("required")));
+
+        ok(&p, &["account", "ensure", "hermes", "--tools", "family", "--daily-mb", "1.5"]).await;
+        let key = mcp::generate_key().0;
+        let file = s.file("key", &key);
+        ok(&p, &["token", "ensure", "--account", "hermes", "--name", "a", "--key-file", &file])
+            .await;
+        let shown = ok(&p, &["account", "show", "hermes"]).await["account"].clone();
+        assert_eq!((&shown["tools"], &shown["services"]), (&json!(["family"]), &json!("all")));
+        assert_eq!((&shown["daily_mb"], &shown["rate_per_minute"]), (&json!(1.5), &Value::Null));
+        assert_eq!(
+            (&shown["tokens"][0]["tools"], &shown["tokens"][0]["expires"]),
+            (&json!("all"), &Value::Null)
+        );
+        let all = ok(&p, &["account", "list"]).await;
+        assert_eq!(all["accounts"].as_array().unwrap().len(), 2);
+        assert!(!all.to_string().contains(&key) && !all.to_string().contains(&mcp::hash_key(&key)));
+        assert!(refused(&p, &["account", "show", "nobody"]).await.contains("no account"));
     }
 
     #[tokio::test]

@@ -26,11 +26,14 @@ All are `anteria-server admin <command> [--env FILE]`. Only `init` creates a dat
 | Command | What it does | If already done |
 |---|---|---|
 | `init --username NAME --password-file F` | Creates the first admin, and the key file if no key is configured | An admin exists: unchanged, the password is not touched |
-| `source set SOURCE --secret-file F` | Seals and stores a source's key (`ops`: consumer key on line 1, secret on line 2) | Same value stored: unchanged |
+| `source set SOURCE --secret-file F` | Seals and stores a source's key (`SOURCE` is the service's id; `epo_ops` takes the consumer key on line 1, the secret on line 2) | Same value stored: unchanged |
 | `source list` | Which sources have a key. Never prints one | |
-| `account ensure NAME [--tools …] [--services …]` | Creates an ordinary account, with no password | Exists: unchanged. Different limits: refuses without `--update` |
+| `tool list` | Every tool, the services it uses, whether it is on for the server | |
+| `service list` | Every service: its id, whether it needs a key and has one, whether it is trusted | |
+| `account list`, `account show NAME` | Accounts with their rules, and their tokens with theirs. Never a key, only the first characters | |
+| `account ensure NAME [rules]` | Creates an ordinary account, with no password | Same rules: unchanged. Different: refuses without `--update` |
 | `token new-key` | Prints a new random token key, to keep in a vault | |
-| `token ensure --account NAME --name TOKEN --key-file F` | Creates a token with the key in `F` | Same key: unchanged. Another key: refuses without `--replace`, which keeps the token's restrictions |
+| `token ensure --account NAME --name TOKEN --key-file F [rules]` | Creates a token with the key in `F` | Same key and rules: unchanged. Another key: refuses without `--replace`, which keeps the token's rules. Other rules: refuses without `--update` |
 | `cpc load --version 2026.08` or `--zip F` | Builds the CPC title index | Same version loaded: unchanged |
 | `backup DIR` | Consistent copy of the database (`VACUUM INTO`) as `DIR/anteria-<UTC time>.db`, mode 0600; never overwrites. Not the key file | |
 | `status` | Admin exists, sources with keys, CPC version, how the master key is kept | |
@@ -38,6 +41,23 @@ All are `anteria-server admin <command> [--env FILE]`. Only `init` creates a dat
 Output is one JSON line, for example `{"changed":true,"restart_needed":true}`. Exit status: 0
 done or unchanged, 1 failed or refused, 2 wrong usage. `token new-key` prints the bare key. `token
 ensure` also says whether an unchanged token is `usable` (enabled and not expired).
+
+## Rules of accounts and tokens
+
+| Rule option | Values | Meaning |
+|---|---|---|
+| `--tools a,b` | tool names, or `all` | The tools allowed |
+| `--services a,b` | `epo_ops`, `uspto`, `brave`, `openalex`, `arxiv`, `crossref`, `core`, `internet_archive`, `common_crawl`, `software_heritage`, or `all` | The outside services allowed |
+| `--trusted-only` | `true`, `false` | Only services marked as trusted |
+| `--rate-per-minute`, `--daily-requests` | a number, or `none` | Calls per minute and per day |
+| `--daily-mb` | MB, or `none` | Data per day |
+| `--max-chars` | characters, or `none` | Largest response |
+| `--expires` | `YYYY-MM-DD`, or `none` | Tokens only: the key is refused from that date (UTC) |
+
+A new account or token has no limit unless one is given. A rule left out is not touched, and
+changing one of an existing account or token needs `--update`. The rules are checked as the web forms
+check them: a token stays within its account, and a tool or service asked for by name that could not
+work is refused. Tools that cannot work with the services chosen are left out otherwise.
 
 ## Behaviour with a running server
 

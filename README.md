@@ -170,14 +170,16 @@ service's user, with the server's settings, and give absolute paths in them:
 ```sh
 run() { sudo -u anteria anteria-server admin "$@" --env /etc/anteria/anteria.env; }
 run init --username admin --password-file -          # type or pipe the password
-run source set ops --secret-file -                   # consumer key, then secret, one per line
-run account ensure hermes                            # an account for a client
+run source set epo_ops --secret-file -               # consumer key, then secret, one per line
+run account ensure hermes --services epo_ops --daily-requests 500   # an account for a client
 (umask 077; anteria-server admin token new-key > token.key)   # keep it in a vault
 run token ensure --account hermes --name agents --key-file - < token.key
 run cpc load --version 2026.08
 systemctl restart anteria                            # source keys and CPC titles are read at start
 ```
 
+`account ensure` and `token ensure` take the tools, services and limits of the web forms;
+`tool list`, `service list` and `account list` show what there is.
 Every command can be repeated: it answers whether it changed anything. `admin backup DIR` copies the
 database while the server runs. Details: [admin commands](docs/admin-cli.md).
 
