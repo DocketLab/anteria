@@ -2195,11 +2195,6 @@ async fn settings_page(State(state): State<Arc<AppState>>, Admin(s): Admin) -> R
     settings_view(&state, &s, None, StatusCode::OK).await
 }
 
-/// Whether an OPS consumer key or secret looks like one: printable ASCII, at most 256 characters.
-fn valid_credential(v: &str) -> bool {
-    !v.is_empty() && v.len() <= 256 && v.chars().all(|c| c.is_ascii_graphic())
-}
-
 /// `POST /admin/services/ops`: store the OPS credentials and use them from the next request.
 async fn credentials_save(
     State(state): State<Arc<AppState>>,
@@ -2211,7 +2206,7 @@ async fn credentials_save(
     }
     let key = form.get("consumer_key").map(|v| v.trim().to_string()).unwrap_or_default();
     let secret = form.get("consumer_secret").map(|v| v.trim().to_string()).unwrap_or_default();
-    if !valid_credential(&key) || !valid_credential(&secret) {
+    if !crate::secrets::valid_credential(&key) || !crate::secrets::valid_credential(&secret) {
         let flash =
             views::Flash::error("Enter both the consumer key and the consumer secret (no spaces).");
         return services_view(&state, &s, Some(flash), StatusCode::UNPROCESSABLE_ENTITY).await;
@@ -2362,7 +2357,7 @@ async fn api_key_save(
         return r;
     }
     let key = form.get("api_key").map(|v| v.trim().to_string()).unwrap_or_default();
-    if !valid_credential(&key) {
+    if !crate::secrets::valid_credential(&key) {
         let flash = views::Flash::error(format!("Enter the {} API key (no spaces).", p.label()));
         return services_view(&state, &s, Some(flash), StatusCode::UNPROCESSABLE_ENTITY).await;
     }

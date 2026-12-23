@@ -162,6 +162,25 @@ On first start the server writes a one-time **setup code** to the log.
    (see [Security](#security)).
 4. Optionally turn on two-factor sign-in.
 
+#### Or set it up from the command line
+
+For scripts and playbooks, `anteria-server admin` does the setup without a browser. Run it as the
+service's user, with the server's settings, and give absolute paths in them:
+
+```sh
+run() { sudo -u anteria anteria-server admin "$@" --env /etc/anteria/anteria.env; }
+run init --username admin --password-file -          # type or pipe the password
+run source set ops --secret-file -                   # consumer key, then secret, one per line
+run account ensure hermes                            # an account for a client
+(umask 077; anteria-server admin token new-key > token.key)   # keep it in a vault
+run token ensure --account hermes --name agents --key-file - < token.key
+run cpc load --version 2026.08
+systemctl restart anteria                            # source keys and CPC titles are read at start
+```
+
+Every command can be repeated: it answers whether it changed anything. `admin backup DIR` copies the
+database while the server runs. Details: [admin commands](docs/admin-cli.md).
+
 ### 3. Add the sources' keys
 
 From here on, both ways are the same.
@@ -352,7 +371,8 @@ Details: [Credentials at rest](https://docketlab.github.io/anteria/data-and-secu
 - **Use a TLS reverse proxy** for anything beyond localhost, and set `ANTERIA_COOKIE_SECURE=true`.
 - Behind a proxy that sets `X-Forwarded-For`, set `ANTERIA_TRUST_PROXY=true`.
 - **Back up** the SQLite database (`ANTERIA_DATABASE`): accounts, token hashes, encrypted keys,
-  usage, audit log, watches.
+  usage, audit log, watches. Use `anteria-server admin backup DIR`: copying the file of a running
+  server can give a bad copy.
 - The CPC title index (`ANTERIA_CPC_TITLES`, ~85 MB) can be rebuilt any time from Settings; no backup
   needed.
 - The local arXiv copy (`ANTERIA_ARXIV_INDEX`, ~5 GB, only when turned on under Settings) is

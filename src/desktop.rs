@@ -66,6 +66,7 @@ anteria-server would (use that one for servers).";
 
 /// Help text of `anteria-server`.
 const SERVER_USAGE: &str = "usage: anteria-server [--env FILE]
+       anteria-server admin <command> [--env FILE]   (setup without a browser; admin --help)
 
 Runs the Anteria server, configured by ANTERIA_* environment variables (see .env.example).
   --env FILE  read the settings from FILE (KEY=value lines) first; variables already set win";

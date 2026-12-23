@@ -10,6 +10,7 @@ mod admin;
 mod arxiv_local;
 mod biblio;
 mod cache;
+mod cli;
 mod config;
 mod contact;
 mod cpc;
@@ -204,6 +205,9 @@ fn log_filter(rust_log: Option<String>) -> tracing_subscriber::EnvFilter {
 /// Runs `program` (see `desktop::Program`): the `anteria` and `anteria-server` binaries.
 pub fn start(program: desktop::Program) -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if program == desktop::Program::Server && args.first().is_some_and(|a| a == "admin") {
+        return cli::run(&args[1..]);
+    }
     let env: Vec<(String, String)> = std::env::vars().collect();
     let launch = match desktop::launch(program, &args, &env, desktop::db_in_current_dir()) {
         Ok(l) => l,
@@ -270,6 +274,28 @@ pub fn start(program: desktop::Program) -> std::process::ExitCode {
             std::process::ExitCode::FAILURE
         }
     }
+}
+
+/// Returns when the server is asked to stop: Ctrl-C, or on Unix also `SIGTERM`, which is what
+/// service managers (`systemctl stop`, `docker stop`) send.
+async fn stop_requested() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        match signal(SignalKind::terminate()) {
+            Ok(mut terminate) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = terminate.recv() => {}
+                }
+                tracing::info!("stopping: finishing the requests in progress");
+                return;
+            }
+            Err(e) => tracing::warn!("cannot listen for SIGTERM: {e}"),
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
+    tracing::info!("stopping: finishing the requests in progress");
 }
 
 /// The server. `desktop` is the data folder in desktop mode (see `desktop`).
@@ -364,9 +390,7 @@ async fn run(desktop: Option<std::path::PathBuf>) -> anyhow::Result<()> {
             dispatch(slot.clone(), pre)
                 .into_make_service_with_connect_info::<std::net::SocketAddr>(),
         )
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        }),
+        .with_graceful_shutdown(stop_requested()),
     ));
     if let Some(dir) = &desktop {
         println!("{}", desktop::banner(config.bind, dir));
