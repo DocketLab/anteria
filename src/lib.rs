@@ -2464,7 +2464,7 @@ mod tests {
         let log = state.db.recent_usage(None, 1).await.unwrap();
         assert_eq!(
             (log[0].outcome.as_str(), log[0].detail.as_deref()),
-            ("ok", Some("1 of 2 symbols failed: G06F11/9999 not in the current CPC scheme"))
+            ("ok", Some("1 of 2 symbols failed: G06F11/9999 not in the current CPC scheme; 2 OPS requests, each counted as a call"))
         );
         // The retired symbol is recorded even though the call as a whole succeeded.
         let rows = state.db.unknown_cpc_since(0, 10).await.unwrap();
@@ -2897,6 +2897,60 @@ mod tests {
         let v = call(other, json!({"numbers": ["US.11.B2"], "format": "docdb"})).await;
         assert_eq!(state.sources.ops.status().requests, sent + 1, "{v}");
         assert!(v["results"][0].get("from_earlier_call").is_none(), "{v}");
+    }
+
+    #[tokio::test]
+    async fn a_batch_counts_each_request_and_stops_at_the_daily_limit() {
+        let state = test_state().await;
+        let key = quiet(&state, make_user(&state, &["family", "legal"], None).await).await;
+        let user = state.db.user_by_key_hash(mcp::hash_key(&key)).await.unwrap().unwrap();
+        let token = state.db.tokens_with_usage(user.id, 0).await.unwrap()[0].0.id;
+        let limited = db::TokenFields {
+            name: "limited".into(),
+            enabled: true,
+            daily_requests: Some(3),
+            ..Default::default()
+        };
+        assert!(state.db.update_token(user.id, token, limited).await.unwrap());
+        let call = |args: Value| {
+            let (state, key) = (state.clone(), key.clone());
+            async move {
+                let (_, r) = rpc(
+                    &state,
+                    Some(&key),
+                    json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                    "params":{"name":"family","arguments":args}}),
+                )
+                .await;
+                let text = r["result"]["content"][0]["text"].as_str().unwrap().to_string();
+                serde_json::from_str::<Value>(&text).unwrap_or(json!(text))
+            }
+        };
+        let used = || async { state.db.token_quota_usage_today(token).await.unwrap().requests };
+        // A single number is one call.
+        call(json!({"number": "EP.1.A1", "format": "docdb"})).await;
+        assert_eq!(used().await, 1);
+
+        // Two calls are left: US.11.B2 is in EP.1.A1's family and costs none, so EP.2.A1 is the
+        // last one sent. No 'retry_after': the limit is not a matter of seconds.
+        let sent = state.sources.ops.status().requests;
+        let v = call(json!({"numbers": ["EP.1.A1", "US.11.B2", "EP.2.A1", "EP.404.A1", "EP.1.B1"],
+            "format": "docdb"}))
+        .await;
+        assert_eq!(state.sources.ops.status().requests, sent + 2, "{v}");
+        assert!(v["results"][2].get("error").is_none(), "{v}");
+        let error = v["results"][3]["error"].as_str().unwrap();
+        assert!(error.contains("Daily request limit of your key reached (3 calls"), "{v}");
+        assert_eq!(v["not_tried"], json!(["EP.404.A1", "EP.1.B1"]));
+        assert!(v.get("retry_after").is_none(), "{v}");
+        assert_eq!(used().await, 3);
+        let log = state.db.recent_token_usage(token, 1).await.unwrap();
+        assert!(log[0].detail.as_deref().unwrap().contains("2 OPS requests"), "{log:?}");
+
+        // The next call is refused, and counts for nothing.
+        let v = call(json!({"number": "EP.2.A1", "format": "docdb"})).await;
+        assert!(v.as_str().unwrap().contains("Daily request limit"), "{v}");
+        assert_eq!(used().await, 3);
     }
 
     #[tokio::test]

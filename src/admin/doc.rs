@@ -1234,7 +1234,7 @@ fn render(state: &AppState, marks: &crate::trust::Marks, endpoint: &str) -> Mark
                 li { div.h { b { "Logging" } span.pill.p-mute.plain { "result" } }
                     p { "Outcome, bytes from OPS and duration go to the usage log, which feeds the limits and the admin pages." } }
             }
-            div.callout { (ic("info")) p { "Only calls that end " code { "ok" } " or " code { "error" } " count toward the daily limits. Calls refused for a permission or a limit do not. Each search a portfolio job sends counts as a call, with its data, logged as " code { "job" } " while it runs; waiting for a job does not count." } }
+            div.callout { (ic("info")) p { "Only calls that end " code { "ok" } " or " code { "error" } " count toward the daily limits: one each, or as many as the requests they sent to OPS when a call sends several (a batch of numbers or symbols). Calls refused for a permission or a limit do not. Each search a portfolio job sends counts as a call, with its data, logged as " code { "job" } " while it runs; waiting for a job does not count." } }
 
             // ----- sources
             (h2("sources", "Talking to the sources"))
@@ -1441,7 +1441,7 @@ fn render(state: &AppState, marks: &crate::trust::Marks, endpoint: &str) -> Mark
                     "the same call or the account's earlier ones) with " code { "same_family_as" } ", without a request." } }
                 tr { td.n { strong { "Batches" } } td {
                     "A batch waits for its slots up to 45 s in all (90 s when streamed). When it cannot, it returns what it "
-                    "has and lists the rest in " code { "not_tried" } " with " code { "retry_after" } "." } }
+                    "has and lists the rest in " code { "not_tried" } " with " code { "retry_after" } ". It also stops when a daily limit is reached: each request to OPS counts as a call." } }
                 tr { td.n { strong { "Portfolio jobs" } } td {
                     (tool_link("portfolio_stats")) " estimates its search requests first and stops above "
                     code { "max_searches" } " (default 300, at most 1,000). One job per account, at most "

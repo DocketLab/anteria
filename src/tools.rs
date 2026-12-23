@@ -1105,7 +1105,8 @@ static CATALOG: [ToolDef; 21] = [
             gives its summary and priorities without the members. A number already seen as a member, earlier \
             in the call or in your calls of the last minutes, costs no request ('same_family_as', \
             'from_earlier_call'). OPS allows a few dozen family requests a minute: a batch that cannot get a \
-            slot stops and lists the rest in 'not_tried', with 'retry_after' (seconds).",
+            slot stops and lists the rest in 'not_tried', with 'retry_after' (seconds). Each number that \
+            needs a request counts as a call toward your daily limits.",
         service: Service::Inpadoc,
         sends: Sends::Numbers,
         schema: || {
@@ -1148,7 +1149,8 @@ static CATALOG: [ToolDef; 21] = [
             estimate: US term adjustment and extensions are not in OPS ('not_included'), nor national rules \
             before 1995. To check many patents (e.g. where a portfolio is still renewed), pass up to 20 \
             'numbers': each gives its members' status and an event count; a batch that cannot get an inpadoc \
-            slot stops and lists the rest in 'not_tried', with 'retry_after' (seconds).",
+            slot stops and lists the rest in 'not_tried', with 'retry_after' (seconds). Each number that \
+            needs a request counts as a call toward your daily limits.",
         service: Service::Inpadoc,
         sends: Sends::Numbers,
         schema: || {
@@ -1264,7 +1266,7 @@ static CATALOG: [ToolDef; 21] = [
             separate CPC definitions. Symbols: section 'H', class 'H01', subclass 'H01M', main group \
             'H01M10/00', subgroup 'H01M10/0525' (spaces ignored). If you only have keywords, find symbols \
             with cpc_title_search first. Pass one 'symbol', or up to 20 'symbols' to check codes scattered \
-            over the scheme in one call. 'depth' also lists the children: '1' on any symbol; '2', '3' and \
+            over the scheme in one call (each counts as a call toward your daily limits). 'depth' also lists the children: '1' on any symbol; '2', '3' and \
             'all' (the whole subtree, can be large: add brief) only on groups. 'ancestors' adds the path up \
             to the section (titles only), 'navigation' the previous and next symbols, 'brief' drops notes \
             and bracketed references from titles.",
@@ -2440,7 +2442,8 @@ async fn cpc_retrieve(
             Err(ToolError::Ops(
                 e @ (OpsError::Suspended { .. }
                 | OpsError::Paced { .. }
-                | OpsError::QuotaRejected(_)),
+                | OpsError::QuotaRejected(_)
+                | OpsError::DailyLimit(_)),
             )) => {
                 failures.push(format!("{sym} {e}"));
                 results.push(json!({ "symbol": sym, "error": e.to_string() }));
@@ -2580,7 +2583,8 @@ async fn run_batch(
             Err(
                 e @ (OpsError::Suspended { .. }
                 | OpsError::Paced { .. }
-                | OpsError::QuotaRejected(_)),
+                | OpsError::QuotaRejected(_)
+                | OpsError::DailyLimit(_)),
             ) => {
                 retry_after = match &e {
                     OpsError::Paced { retry_after, .. } => Some(*retry_after as i64),
@@ -3466,6 +3470,10 @@ async fn citations(
                 v
             }
             Err(e) if no_results(&e) => json!({ "query": q, "total": 0, "hits": [] }),
+            // The first half was paid for: return it.
+            Err(e @ OpsError::DailyLimit(_)) if direction == "both" => {
+                json!({ "query": q, "error": e.to_string() })
+            }
             Err(e) => return Err(e.into()),
         };
     }

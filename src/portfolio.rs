@@ -328,6 +328,8 @@ pub async fn stats(
                 user_id: caller.user_id,
                 progress: None,
                 meter: crate::progress::meter(),
+                // The job counts its searches itself (see [`Account`]).
+                budget: None,
             };
             let task = tokio::spawn(crate::progress::scope(ctx, run.run()));
             // A job whose task failed must still end, or its user could never start another.
@@ -490,6 +492,8 @@ impl Account {
             bytes: bytes as i64,
             duration_ms: since.elapsed().as_millis() as i64,
             detail: Some("searches sent by the job, each counted as a call".into()),
+            // `log_job_search` counts the search itself.
+            more_calls: 0,
         };
         match self.db.log_job_search(self.row, entry).await {
             Ok(row) => self.row = Some(row),

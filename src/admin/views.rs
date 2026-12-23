@@ -778,7 +778,7 @@ fn user_form_fields(f: &UserForm) -> Markup {
         }
 
         h2 style="margin-top:28px" { (icon("settings")) "Limits" }
-        p.muted style="margin-top:-6px" { "For all the account's tokens together; each token can have lower ones. Leave empty for no limit. Daily limits reset at 00:00 UTC. All accounts share the server's keys and their quotas (OPS's fair use, OpenAlex's and CORE's allowances, Brave's billing), so these limits are how you divide them. Data per day counts what OPS sends, the only source whose volume is metered." }
+        p.muted style="margin-top:-6px" { "For all the account's tokens together; each token can have lower ones. Leave empty for no limit. Daily limits reset at 00:00 UTC; a call that sends several requests to OPS (a batch, a portfolio job) counts as that many. All accounts share the server's keys and their quotas (OPS's fair use, OpenAlex's and CORE's allowances, Brave's billing), so these limits are how you divide them. Data per day counts what OPS sends, the only source whose volume is metered." }
         div.row {
             div { label for="rate" { "Calls per minute" } input #rate type="number" min="1" name="rate_per_minute" value=(f.rate_per_minute); }
             div { label for="dr" { "Calls per day" } input #dr type="number" min="1" name="daily_requests" value=(f.daily_requests); }

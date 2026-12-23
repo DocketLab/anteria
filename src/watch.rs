@@ -198,8 +198,11 @@ pub(crate) async fn run(state: &Arc<AppState>, id: i64) {
     if out.error.is_none() {
         state.watches.set(Some((id, "starting".into())));
         let meter = crate::progress::Meter::new(state.db.clone(), w.user_id, None, "watch");
-        let ctx =
-            crate::progress::CallContext { user_id: w.user_id, progress: None, meter: Some(meter) };
+        let ctx = crate::progress::CallContext {
+            user_id: w.user_id,
+            meter: Some(meter),
+            ..Default::default()
+        };
         let mut runner = Runner { state, watch: id, requests: 0 };
         let result = crate::progress::scope(ctx, async {
             match &w.query {

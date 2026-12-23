@@ -335,7 +335,7 @@ server (tools on, services with keys)  ⊇  account ceiling  ⊇  token
 | Tools | account, token | Tools off for the server are greyed out |
 | Outside services | account, token | A tool whose only service is out of reach is hidden |
 | Calls per minute | account, token | Over-limit calls wait their turn (up to 30 s, or 65 s when the client gets progress messages) before being refused |
-| Calls per day, data per day | account, token | Reset at 00:00 UTC; empty means no limit. Each search of a portfolio job counts as a call |
+| Calls per day, data per day | account, token | Reset at 00:00 UTC; empty means no limit. Each request to OPS counts as a call: a batch or a portfolio job counts as many as it sends |
 | Largest response | account, token | Never above the server's ceiling |
 
 ### Tokens

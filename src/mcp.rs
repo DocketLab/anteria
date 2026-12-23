@@ -726,6 +726,7 @@ async fn run_reporting(
         user_id: user.id,
         progress: listening.then_some(tx),
         meter: Some(meter),
+        budget: Some(Default::default()),
     };
     let call = progress::scope(call_ctx, async move { call_tool(state, &user, tool, args).await });
     tokio::pin!(call);
@@ -780,6 +781,8 @@ struct Unfinished {
     started: Instant,
     /// What the call received, when it is metered.
     meter: Option<Arc<progress::Meter>>,
+    /// The OPS requests it sent.
+    budget: Option<Arc<progress::Budget>>,
 }
 
 impl Drop for Unfinished {
@@ -788,6 +791,7 @@ impl Drop for Unfinished {
         let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
         entry.duration_ms = self.started.elapsed().as_millis() as i64;
         entry.bytes = self.meter.as_ref().map_or(0, |m| m.bytes(tools::EPO_OPS.name));
+        entry.more_calls = self.budget.as_ref().map_or(0, |b| b.more_calls());
         let db = self.db.clone();
         rt.spawn(async move {
             if let Err(e) = db.log_usage(entry).await {
@@ -805,7 +809,14 @@ pub(crate) async fn call_tool(
     args: serde_json::Map<String, Value>,
 ) -> Value {
     let started = Instant::now();
+    let budget = progress::budget();
     let log = |outcome: Outcome, bytes: i64, detail: Option<String>| {
+        let more_calls = budget.as_ref().map_or(0, |b| b.more_calls());
+        let mut detail = detail.map(|d| d.chars().take(450).collect::<String>());
+        if more_calls > 0 {
+            let sent = format!("{} OPS requests, each counted as a call", more_calls + 1);
+            detail = Some(detail.map_or(sent.clone(), |d| format!("{d}; {sent}")));
+        }
         let entry = UsageEntry {
             user_id: user.id,
             token_id: user.token.as_ref().map(|t| t.id),
@@ -814,7 +825,8 @@ pub(crate) async fn call_tool(
             outcome,
             bytes,
             duration_ms: started.elapsed().as_millis() as i64,
-            detail: detail.map(|d| d.chars().take(500).collect()),
+            detail,
+            more_calls,
         };
         let db = state.db.clone();
         async move {
@@ -853,6 +865,8 @@ pub(crate) async fn call_tool(
         Some(("account", user.daily_requests, user.daily_bytes, others_running)),
         token.map(|t| ("key", t.daily_requests, t.daily_bytes, token_others)),
     ];
+    // OPS requests this call may send: what the lower limit leaves.
+    let mut allowed: Option<(i64, String)> = None;
     for (whose, daily_requests, daily_bytes, running) in scopes.into_iter().flatten() {
         if waits || (daily_requests.is_none() && daily_bytes.is_none()) {
             continue;
@@ -879,6 +893,12 @@ pub(crate) async fn call_tool(
                 true,
             );
         }
+        if let Some(max) = daily_requests {
+            let left = max - today.requests - running;
+            if allowed.as_ref().is_none_or(|(l, _)| left < *l) {
+                allowed = Some((left, format!("Daily request limit of your {whose} reached ({max} calls; each OPS request of a call counts as one). It resets at 00:00 UTC.")));
+            }
+        }
         if let Some(max) = daily_bytes.filter(|m| today.bytes >= *m) {
             log(Outcome::Limited, 0, Some(format!("{whose} daily data limit {max} bytes"))).await;
             return tool_text_result(
@@ -889,6 +909,10 @@ pub(crate) async fn call_tool(
                 true,
             );
         }
+    }
+
+    if let (Some(b), Some((left, reached))) = (&budget, allowed) {
+        b.allow(left, reached);
     }
 
     // Last of the checks: the limiter records a hit, so a call refused above must not use a slot.
@@ -924,7 +948,9 @@ pub(crate) async fn call_tool(
             bytes: 0,
             duration_ms: 0,
             detail: Some("cancelled by the client".into()),
+            more_calls: 0,
         }),
+        budget: budget.clone(),
         started,
         // A portfolio job shares its call's meter and logs its own data.
         meter: progress::meter().filter(|_| tool.name != "portfolio_stats"),
@@ -1120,7 +1146,7 @@ mod tests {
         // The slot frees in 0.5 s.
         l.record(1, ago(59_500));
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let ctx = progress::CallContext { user_id: 1, progress: Some(tx), meter: None };
+        let ctx = progress::CallContext { user_id: 1, progress: Some(tx), ..Default::default() };
         let started = Instant::now();
         progress::scope(ctx.clone(), l.acquire(1, 1)).await.unwrap().keep();
         assert!(started.elapsed() >= Duration::from_millis(450), "{:?}", started.elapsed());

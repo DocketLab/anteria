@@ -256,6 +256,8 @@ pub struct UsageEntry {
     pub duration_ms: i64,
     /// A note: the error, or what part of the call failed.
     pub detail: Option<String>,
+    /// Calls it counts for beyond its own: the OPS requests it sent after the first.
+    pub more_calls: i64,
 }
 
 /// How a call ended.
@@ -770,8 +772,9 @@ CREATE TABLE IF NOT EXISTS usage (
     bytes        INTEGER NOT NULL DEFAULT 0,
     duration_ms  INTEGER NOT NULL DEFAULT 0,
     detail       TEXT,
-    -- Search requests a portfolio job sent, each counted as a call (outcome 'job' only).
-    searches     INTEGER NOT NULL DEFAULT 0
+    -- Calls it counts for beyond the one of an 'ok' or 'error': the OPS requests a call sent after
+    -- its first, or every search of a portfolio job ('job').
+    more_calls   INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS usage_user_ts ON usage(user_id, ts);
 CREATE INDEX IF NOT EXISTS usage_token_ts ON usage(token_id, ts);
@@ -921,7 +924,7 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("users", "trusted_only", "INTEGER NOT NULL DEFAULT 0"),
     ("tokens", "trusted_only", "INTEGER NOT NULL DEFAULT 0"),
     ("watches", "complete_at", "INTEGER"),
-    ("usage", "searches", "INTEGER NOT NULL DEFAULT 0"),
+    ("usage", "more_calls", "INTEGER NOT NULL DEFAULT 0"),
 ];
 
 /// Create the database file, if there is none, readable by its owner only: it holds password
@@ -1052,8 +1055,8 @@ fn sign_in_from_row(r: &Row) -> rusqlite::Result<SignIn> {
     })
 }
 
-/// Requests = calls that went ahead, and the searches of portfolio jobs. Refused = rejected locally.
-const SUMMARY_SELECT: &str = "COALESCE(SUM((outcome IN ('ok','error')) + searches),0), \
+/// Requests = calls that went ahead, each OPS request of a call or a portfolio job counting as one. Refused = rejected locally.
+const SUMMARY_SELECT: &str = "COALESCE(SUM((outcome IN ('ok','error')) + more_calls),0), \
      COALESCE(SUM(outcome = 'error'),0), \
      COALESCE(SUM(outcome IN ('denied','limited')),0), \
      COALESCE(SUM(bytes),0)";
@@ -1625,9 +1628,9 @@ impl Db {
     pub async fn log_usage(&self, e: UsageEntry) -> Result<()> {
         self.call(move |c| {
             c.execute(
-                "INSERT INTO usage (user_id, token_id, ts, tool, outcome, bytes, duration_ms, detail)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![e.user_id, e.token_id, e.ts, e.tool, e.outcome.as_str(), e.bytes, e.duration_ms, e.detail],
+                "INSERT INTO usage (user_id, token_id, ts, tool, outcome, bytes, duration_ms, detail, more_calls)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![e.user_id, e.token_id, e.ts, e.tool, e.outcome.as_str(), e.bytes, e.duration_ms, e.detail, e.more_calls],
             )?;
             Ok(())
         })
@@ -1641,8 +1644,8 @@ impl Db {
         self.call(move |c| {
             if let Some(id) = row {
                 let updated = c.execute(
-                    "UPDATE usage SET searches = searches + 1, bytes = bytes + ?4, duration_ms = ?5
-                     WHERE id = ?1 AND user_id = ?2 AND outcome = 'job' AND searches > 0 AND ts >= ?3",
+                    "UPDATE usage SET more_calls = more_calls + 1, bytes = bytes + ?4, duration_ms = ?5
+                     WHERE id = ?1 AND user_id = ?2 AND outcome = 'job' AND more_calls > 0 AND ts >= ?3",
                     params![id, e.user_id, start_of_utc_day(), e.bytes, e.duration_ms],
                 )?;
                 if updated > 0 {
@@ -1651,7 +1654,7 @@ impl Db {
             }
             // The token may have been revoked since the job started.
             c.execute(
-                "INSERT INTO usage (user_id, token_id, ts, tool, outcome, bytes, duration_ms, detail, searches)
+                "INSERT INTO usage (user_id, token_id, ts, tool, outcome, bytes, duration_ms, detail, more_calls)
                  VALUES (?1, (SELECT id FROM tokens WHERE id = ?2), ?3, ?4, 'job', ?5, ?6, ?7, 1)",
                 params![e.user_id, e.token_id, e.ts, e.tool, e.bytes, e.duration_ms, e.detail],
             )?;
@@ -1818,7 +1821,7 @@ impl Db {
         let rows: Vec<(i64, i64, i64)> = self
             .call(move |c| {
                 let mut stmt = c.prepare(
-                    "SELECT (ts - ?2) / 86400, SUM((outcome IN ('ok','error')) + searches), COALESCE(SUM(bytes),0)
+                    "SELECT (ts - ?2) / 86400, SUM((outcome IN ('ok','error')) + more_calls), COALESCE(SUM(bytes),0)
                      FROM usage WHERE ts >= ?2 AND (?1 IS NULL OR user_id = ?1) AND (?3 IS NULL OR tool = ?3)
                      GROUP BY 1",
                 )?;
@@ -1946,7 +1949,7 @@ impl Db {
         let rows: Vec<(i64, i64, i64)> = self
             .call(move |c| {
                 let mut stmt = c.prepare(&format!(
-                    "SELECT (g.ts - ?4) / 86400, SUM((g.outcome IN ('ok','error')) + g.searches), COALESCE(SUM(g.bytes),0)
+                    "SELECT (g.ts - ?4) / 86400, SUM((g.outcome IN ('ok','error')) + g.more_calls), COALESCE(SUM(g.bytes),0)
                      FROM usage g WHERE {FILTER_SQL} GROUP BY 1"
                 ))?;
                 let rows = stmt.query_map(params![f.user_id, f.token_id, f.tool, start], |r| {
@@ -2106,7 +2109,7 @@ impl Db {
             let tx = c.unchecked_transaction()?;
             tx.execute(
                 "INSERT INTO usage_carry (user_id, day, requests, bytes)
-                 SELECT user_id, ?1, SUM((outcome IN ('ok','error')) + searches), COALESCE(SUM(bytes),0)
+                 SELECT user_id, ?1, SUM((outcome IN ('ok','error')) + more_calls), COALESCE(SUM(bytes),0)
                  FROM usage WHERE ts >= ?1 GROUP BY user_id
                  ON CONFLICT(user_id, day) DO UPDATE SET
                     requests = requests + excluded.requests, bytes = bytes + excluded.bytes",
@@ -2115,7 +2118,7 @@ impl Db {
             tx.execute("DELETE FROM usage_carry WHERE day < ?1", params![today])?;
             tx.execute(
                 "INSERT INTO token_usage_carry (token_id, day, requests, bytes)
-                 SELECT token_id, ?1, SUM((outcome IN ('ok','error')) + searches), COALESCE(SUM(bytes),0)
+                 SELECT token_id, ?1, SUM((outcome IN ('ok','error')) + more_calls), COALESCE(SUM(bytes),0)
                  FROM usage WHERE ts >= ?1 AND token_id IS NOT NULL GROUP BY token_id
                  ON CONFLICT(token_id, day) DO UPDATE SET
                     requests = requests + excluded.requests, bytes = bytes + excluded.bytes",
@@ -2748,6 +2751,7 @@ mod tests {
             bytes: 10,
             duration_ms: 1,
             detail: None,
+            more_calls: 0,
         };
         db.log_usage(entry).await.unwrap();
         assert_eq!(db.token_quota_usage_today(tid).await.unwrap().requests, 1);
@@ -2810,6 +2814,7 @@ mod tests {
                 bytes: 100,
                 duration_ms: 5,
                 detail: None,
+                more_calls: 0,
             })
             .await
             .unwrap();
@@ -2947,6 +2952,7 @@ mod tests {
             bytes: 100,
             duration_ms: 5,
             detail: None,
+            more_calls: 0,
         };
         // Yesterday's call does not count today; the refused one never counts.
         for (ts, outcome) in [
@@ -2990,6 +2996,7 @@ mod tests {
             bytes: 100,
             duration_ms: 5,
             detail: None,
+            more_calls: 0,
         };
         // One entry, whatever the number of searches.
         let row = db.log_job_search(None, search()).await.unwrap();

@@ -25,6 +25,49 @@ pub struct CallContext {
     pub progress: Option<UnboundedSender<String>>,
     /// Counts the requests to outside services (see [`Meter`]); `None`: not counted.
     pub meter: Option<std::sync::Arc<Meter>>,
+    /// The OPS requests it sent and may send; `None`: neither counted nor limited here.
+    pub budget: Option<std::sync::Arc<Budget>>,
+}
+
+/// The OPS requests one tool call sent, each counted as a call toward the daily limits, and how
+/// many it may send before a limit is reached.
+#[derive(Default)]
+pub struct Budget {
+    /// Requests sent so far.
+    sent: std::sync::atomic::AtomicI64,
+    /// The most it may send, and what to say when it would send more; unset: no limit.
+    limit: std::sync::OnceLock<(i64, String)>,
+}
+
+impl Budget {
+    /// Allow `max` requests, `reached` being the error of the next one. Set once, before the first.
+    pub fn allow(&self, max: i64, reached: String) {
+        let _ = self.limit.set((max, reached));
+    }
+
+    /// Calls it counts for beyond the call itself: the requests after the first.
+    pub fn more_calls(&self) -> i64 {
+        (self.sent.load(std::sync::atomic::Ordering::Relaxed) - 1).max(0)
+    }
+}
+
+/// The current call's [`Budget`].
+pub fn budget() -> Option<std::sync::Arc<Budget>> {
+    CALL.try_with(|c| c.budget.clone()).ok().flatten()
+}
+
+/// Why the current call may send no further OPS request, when a daily limit is reached.
+pub fn refused() -> Option<String> {
+    let b = budget()?;
+    let (max, reached) = b.limit.get()?;
+    (b.sent.load(std::sync::atomic::Ordering::Relaxed) >= *max).then(|| reached.clone())
+}
+
+/// Count one OPS request toward the current call's [`Budget`].
+pub fn spend() {
+    if let Some(b) = budget() {
+        b.sent.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 tokio::task_local! {

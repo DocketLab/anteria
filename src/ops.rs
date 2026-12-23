@@ -375,6 +375,8 @@ pub enum OpsError {
     },
     /// Fair-use quota exhausted (`X-Rejection-Reason`).
     QuotaRejected(String),
+    /// The caller's daily limit of calls is reached: the request was not sent.
+    DailyLimit(String),
     /// OPS answered with an error status.
     Api {
         /// HTTP status.
@@ -410,6 +412,7 @@ impl fmt::Display for OpsError {
                 "OPS has temporarily suspended the '{service}' service for this server (fair-use throttling). Retry in about {retry_after} s."
             ),
             OpsError::QuotaRejected(r) => write!(f, "OPS rejected the request: fair-use quota exhausted ({r})."),
+            OpsError::DailyLimit(m) => f.write_str(m),
             OpsError::Api { status, code, message } => match code {
                 Some(c) => write!(f, "OPS error {status} {c}: {message}"),
                 None => write!(f, "OPS error {status}: {message}"),
@@ -767,7 +770,18 @@ impl OpsClient {
 
     /// Send `req` (see [`OpsClient::send_inner`]), logging it when the query log is on.
     pub async fn send(&self, req: &OpsRequest) -> Result<OpsResponse, OpsError> {
+        if let Some(reached) = crate::progress::refused() {
+            return Err(OpsError::DailyLimit(reached));
+        }
         let result = self.send_inner(req).await;
+        // Requests OPS answered, or may have: not those held back here. A renewed token or a
+        // second try in XML is this server's business, so it is not counted for the caller.
+        if matches!(
+            result,
+            Ok(_) | Err(OpsError::Api { .. } | OpsError::Transport(_) | OpsError::QuotaRejected(_))
+        ) {
+            crate::progress::spend();
+        }
         if self.logging_requests() {
             let query =
                 req.query.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" & ");
@@ -1204,6 +1218,7 @@ mod tests {
                 user_id: user,
                 progress: Some(tx.clone()),
                 meter: None,
+                ..Default::default()
             };
             crate::progress::scope(ctx, async move {
                 p.acquire("search").await.unwrap();
