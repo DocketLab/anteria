@@ -22,8 +22,9 @@ use std::process::ExitCode;
 const USAGE: &str = "usage: anteria-server admin <command> [--env FILE]
 
   init --username NAME --password-file F   create the first admin (and the key file)
-  source set SOURCE --secret-file F        store a source's key; SOURCE is ops, uspto, brave,
-                                           openalex or core (ops: key on line 1, secret on line 2)
+  source set SOURCE --secret-file F        store a source's key; SOURCE is epo_ops, uspto,
+                                           brave, openalex or core (epo_ops: consumer key on
+                                           line 1, secret on line 2)
   source list                              which sources have a key
   tool list                                the tools, their services, whether the server has them on
   service list                             the services, their keys and trusted marks
@@ -141,7 +142,7 @@ enum Source {
 
 impl Source {
     fn parse(s: &str) -> Option<Self> {
-        if s == "ops" {
+        if s == tools::EPO_OPS.id {
             return Some(Self::Ops);
         }
         Provider::ALL.into_iter().find(|p| p.slug() == s).map(Self::Keyed)
@@ -149,7 +150,7 @@ impl Source {
 
     fn slug(self) -> &'static str {
         match self {
-            Self::Ops => "ops",
+            Self::Ops => tools::EPO_OPS.id,
             Self::Keyed(p) => p.slug(),
         }
     }
@@ -808,12 +809,10 @@ async fn service_list(paths: &Paths) -> Result<Value> {
     let services: Vec<Value> = tools::EXTERNAL_SERVICES
         .iter()
         .map(|s| {
-            // The name `source set` takes, for a service with a key.
             let source = match s.needs {
                 Needs::Credentials => Some(Source::Ops),
                 _ => s.key.map(Source::Keyed),
-            }
-            .map(Source::slug);
+            };
             let key = match s.needs {
                 Needs::Nothing => "none",
                 Needs::OptionalKey => "optional",
@@ -823,8 +822,7 @@ async fn service_list(paths: &Paths) -> Result<Value> {
                 "id": s.id,
                 "name": s.name,
                 "key": key,
-                "source": source,
-                "key_stored": source.is_some_and(|x| stored.contains(&x)),
+                "key_stored": source.is_some_and(|x| stored.contains(&x.slug())),
                 "trusted": marks.is_trusted(s),
             })
         })
@@ -1139,13 +1137,13 @@ mod tests {
         let ops = s.file("ops", "consumer\nsecret\n");
         let brave = s.file("brave", "brave-key\n");
         for args in [
-            ["source", "set", "ops", "--secret-file", &ops],
+            ["source", "set", "epo_ops", "--secret-file", &ops],
             ["source", "set", "brave", "--secret-file", &brave],
         ] {
             assert_eq!(ok(&p, &args).await["changed"], true);
             assert_eq!(ok(&p, &args).await["changed"], false);
         }
-        assert_eq!(ok(&p, &["source", "list"]).await["sources"], json!(["ops", "brave"]));
+        assert_eq!(ok(&p, &["source", "list"]).await["sources"], json!(["epo_ops", "brave"]));
         let db = open_db(&p, false).unwrap();
         let c = cipher(&p, &db).await.unwrap();
         let creds = secrets::load_ops_credentials(&db, &c).await.unwrap().unwrap().0;
@@ -1157,9 +1155,9 @@ mod tests {
         // Another master key must not be mixed in.
         let other = Paths { master_key: Some("A".repeat(43) + "="), ..p.clone() };
         let e = refused(&other, &["source", "set", "uspto", "--secret-file", &brave]).await;
-        assert!(e.contains("does not open the stored ops key"), "{e}");
+        assert!(e.contains("does not open the stored epo_ops key"), "{e}");
         let one = s.file("one", "only-one-line");
-        assert!(refused(&p, &["source", "set", "ops", "--secret-file", &one])
+        assert!(refused(&p, &["source", "set", "epo_ops", "--secret-file", &one])
             .await
             .contains("second"));
     }
@@ -1315,11 +1313,8 @@ mod tests {
         assert_eq!(find(&tools, "name", "family")["services"], json!(["epo_ops"]));
         let services = ok(&p, &["service", "list"]).await["services"].clone();
         let (b, o) = (find(&services, "id", "brave"), find(&services, "id", "epo_ops"));
-        assert_eq!((&b["source"], &b["key_stored"]), (&json!("brave"), &json!(true)));
-        assert_eq!(
-            (&o["source"], &o["key_stored"], &o["key"]),
-            (&json!("ops"), &json!(false), &json!("required"))
-        );
+        assert_eq!(b["key_stored"], json!(true));
+        assert_eq!((&o["key_stored"], &o["key"]), (&json!(false), &json!("required")));
 
         ok(&p, &["account", "ensure", "hermes", "--tools", "family", "--daily-mb", "1.5"]).await;
         let key = mcp::generate_key().0;

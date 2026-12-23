@@ -170,7 +170,7 @@ service's user, with the server's settings, and give absolute paths in them:
 ```sh
 run() { sudo -u anteria anteria-server admin "$@" --env /etc/anteria/anteria.env; }
 run init --username admin --password-file -          # type or pipe the password
-run source set ops --secret-file -                   # consumer key, then secret, one per line
+run source set epo_ops --secret-file -               # consumer key, then secret, one per line
 run account ensure hermes --services epo_ops --daily-requests 500   # an account for a client
 (umask 077; anteria-server admin token new-key > token.key)   # keep it in a vault
 run token ensure --account hermes --name agents --key-file - < token.key

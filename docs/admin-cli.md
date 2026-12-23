@@ -26,10 +26,10 @@ All are `anteria-server admin <command> [--env FILE]`. Only `init` creates a dat
 | Command | What it does | If already done |
 |---|---|---|
 | `init --username NAME --password-file F` | Creates the first admin, and the key file if no key is configured | An admin exists: unchanged, the password is not touched |
-| `source set SOURCE --secret-file F` | Seals and stores a source's key (`ops`: consumer key on line 1, secret on line 2) | Same value stored: unchanged |
+| `source set SOURCE --secret-file F` | Seals and stores a source's key (`SOURCE` is the service's id; `epo_ops` takes the consumer key on line 1, the secret on line 2) | Same value stored: unchanged |
 | `source list` | Which sources have a key. Never prints one | |
 | `tool list` | Every tool, the services it uses, whether it is on for the server | |
-| `service list` | Every service: its id, its name for `source set`, whether it needs a key and has one, whether it is trusted | |
+| `service list` | Every service: its id, whether it needs a key and has one, whether it is trusted | |
 | `account list`, `account show NAME` | Accounts with their rules, and their tokens with theirs. Never a key, only the first characters | |
 | `account ensure NAME [rules]` | Creates an ordinary account, with no password | Same rules: unchanged. Different: refuses without `--update` |
 | `token new-key` | Prints a new random token key, to keep in a vault | |
@@ -57,8 +57,7 @@ ensure` also says whether an unchanged token is `usable` (enabled and not expire
 A new account or token has no limit unless one is given. A rule left out is not touched, and
 changing one of an existing account or token needs `--update`. The rules are checked as the web forms
 check them: a token stays within its account, and a tool or service asked for by name that could not
-work is refused. Tools that cannot work with the services chosen are left out otherwise. Note that the
-source `ops` of `source set` is the service `epo_ops` here.
+work is refused. Tools that cannot work with the services chosen are left out otherwise.
 
 ## Behaviour with a running server
 
