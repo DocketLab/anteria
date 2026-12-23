@@ -1,6 +1,6 @@
 [package]
 name = "anteria"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 edition = "2021"
 description = "Self-hosted MCP server giving AI assistants governed access to patent (EPO OPS, USPTO), scientific and web sources for prior-art research, with an admin UI for users, tools and quotas"
 license = "MIT"

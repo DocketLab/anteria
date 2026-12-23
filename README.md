@@ -400,7 +400,7 @@ cargo build && ci/inspector-smoke.sh target/debug/anteria-server   # needs Node 
 |---|---|
 | Reading the code | [Code guide](docs/code-guide.md): module map, life of a call, where to find what; `cargo doc --no-deps --document-private-items` for the item docs |
 | Programs | `src/lib.rs` is the server; `src/main.rs` (`anteria`) and `src/bin/anteria-server.rs` only pick the mode (`src/desktop.rs`) |
-| Releases | `.github/workflows/release.yml` builds both programs for Linux, Windows and macOS on a `v*` tag |
+| Releases | `.github/workflows/release.yml` builds both programs for Linux, Windows and macOS on a `v*` tag, which must be the version in `Cargo.toml` (`v0.1.0-alpha.1`); a version with a hyphen is published as a pre-release |
 | Smoke test | `ci/inspector-smoke.sh` creates an account and a token, then drives `/mcp` with the [MCP Inspector](https://github.com/modelcontextprotocol/inspector) CLI |
 | CI | `.github/workflows/ci.yml`: format, clippy (warnings as errors), tests and the smoke test on every push to `main` and every pull request |
 | Format on commit | `git config core.hooksPath .githooks` once per clone |

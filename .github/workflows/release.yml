@@ -4,7 +4,8 @@ name: Release
 #   anteria-<system>          anteria, the program to double-click on one's own computer
 #   anteria-server-<system>   anteria-server, for servers
 # On a pushed tag v*, attaches them to a GitHub release of that name; started by hand, leaves them
-# as the run's artifacts.
+# as the run's artifacts. The tag is the version in Cargo.toml after the v; one with a hyphen
+# (v0.1.0-alpha.1) is published as a pre-release.
 
 on:
   push:
@@ -18,7 +19,19 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  version:
+    name: Tag matches Cargo.toml
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          [[ "$GITHUB_REF_NAME" == "v$version" ]] || {
+            echo "::error::tag $GITHUB_REF_NAME, but Cargo.toml has $version"; exit 1; }
+
   build:
+    needs: version
     name: ${{ matrix.system }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -99,5 +112,7 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" anteria-* SHA256SUMS --repo "$GITHUB_REPOSITORY" \
-            --title "Anteria $GITHUB_REF_NAME" --generate-notes
+          options=(--title "Anteria ${GITHUB_REF_NAME#v}" --generate-notes --verify-tag)
+          # A hyphen marks a pre-release in semantic versioning.
+          [[ "$GITHUB_REF_NAME" == *-* ]] && options+=(--prerelease)
+          gh release create "$GITHUB_REF_NAME" anteria-* SHA256SUMS --repo "$GITHUB_REPOSITORY" "${options[@]}"
