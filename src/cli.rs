@@ -9,7 +9,8 @@ use crate::admin::{self, TokenChoices, TokenForm, UserForm};
 use crate::db::{self, Db, Token, User};
 use crate::secrets::{self, Cipher};
 use crate::sources::Provider;
-use crate::{account, config, contact, cpc_titles, desktop, mcp, tools, trust};
+use crate::tools::Needs;
+use crate::{account, config, contact, cpc_titles, desktop, mcp, server_tools, tools, trust};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -24,6 +25,10 @@ const USAGE: &str = "usage: anteria-server admin <command> [--env FILE]
   source set SOURCE --secret-file F        store a source's key; SOURCE is ops, uspto, brave,
                                            openalex or core (ops: key on line 1, secret on line 2)
   source list                              which sources have a key
+  tool list                                the tools, their services, whether the server has them on
+  service list                             the services, their keys and trusted marks
+  account list                             every account with its rules and tokens (no key)
+  account show NAME                        one account
   account ensure NAME [rules] [--update]   create an ordinary account, without a password
   token new-key                            print a new random token key
   token ensure --account NAME --name TOKEN --key-file F [rules] [--expires DATE] [--update]
@@ -97,6 +102,12 @@ enum Command {
         secret_file: String,
     },
     SourceList,
+    ToolList,
+    ServiceList,
+    AccountList,
+    AccountShow {
+        name: String,
+    },
     AccountEnsure {
         name: String,
         rules: Rules,
@@ -234,6 +245,10 @@ fn parse(args: &[String]) -> Result<(Command, Option<String>), String> {
             secret_file: a.need("secret-file")?,
         },
         ["source", "list"] => Command::SourceList,
+        ["tool", "list"] => Command::ToolList,
+        ["service", "list"] => Command::ServiceList,
+        ["account", "list"] => Command::AccountList,
+        ["account", "show", name] => Command::AccountShow { name: name.to_string() },
         ["account", "ensure", name] => Command::AccountEnsure {
             name: name.to_string(),
             rules: a.rules()?,
@@ -648,6 +663,10 @@ async fn execute(command: Command, paths: &Paths) -> Result<Value> {
             let db = open_db(paths, false)?;
             Ok(json!({ "changed": false, "sources": stored_sources(&db).await? }))
         }
+        Command::ToolList => tool_list(paths).await,
+        Command::ServiceList => service_list(paths).await,
+        Command::AccountList => account_list(paths).await,
+        Command::AccountShow { name } => account_show(paths, &name).await,
         Command::AccountEnsure { name, rules, update } => {
             account_ensure(paths, &name, &rules, update).await
         }
@@ -767,6 +786,108 @@ async fn account_ensure(paths: &Paths, name: &str, rules: &Rules, update: bool) 
     db.update_user(found.id, f).await?;
     db.audit(ACTOR, "update account", Some(name.to_string()), None).await?;
     Ok(json!({ "changed": true }))
+}
+
+async fn tool_list(paths: &Paths) -> Result<Value> {
+    let db = open_db(paths, false)?;
+    let off = server_tools::load(&db).await?;
+    let tools: Vec<Value> = tools::catalog()
+        .iter()
+        .map(|t| {
+            let services: Vec<&str> = t.external_services().iter().map(|s| s.id).collect();
+            json!({ "name": t.name, "services": services, "enabled": off.is_on(t.name) })
+        })
+        .collect();
+    Ok(json!({ "changed": false, "tools": tools }))
+}
+
+async fn service_list(paths: &Paths) -> Result<Value> {
+    let db = open_db(paths, false)?;
+    let marks = trust::load(&db).await?;
+    let stored = stored_sources(&db).await?;
+    let services: Vec<Value> = tools::EXTERNAL_SERVICES
+        .iter()
+        .map(|s| {
+            // The name `source set` takes, for a service with a key.
+            let source = match s.needs {
+                Needs::Credentials => Some(Source::Ops),
+                _ => s.key.map(Source::Keyed),
+            }
+            .map(Source::slug);
+            let key = match s.needs {
+                Needs::Nothing => "none",
+                Needs::OptionalKey => "optional",
+                Needs::Key | Needs::Credentials => "required",
+            };
+            json!({
+                "id": s.id,
+                "name": s.name,
+                "key": key,
+                "source": source,
+                "key_stored": source.is_some_and(|x| stored.contains(&x)),
+                "trusted": marks.is_trusted(s),
+            })
+        })
+        .collect();
+    Ok(json!({ "changed": false, "services": services }))
+}
+
+/// The rules of an account or a token, named as the options that set them: `"all"` for every tool
+/// or service (a token: all its account's), null for no limit.
+fn rules_json(g: &Grant) -> serde_json::Map<String, Value> {
+    let list = |l: &Option<Vec<String>>| l.as_ref().map_or_else(|| json!("all"), |l| json!(l));
+    let number = |v: &str| v.parse::<i64>().map_or(Value::Null, |n| json!(n));
+    let mut m = serde_json::Map::new();
+    m.insert("tools".into(), list(&g.tools));
+    m.insert("services".into(), list(&g.services));
+    m.insert("trusted_only".into(), json!(g.trusted_only));
+    m.insert("rate_per_minute".into(), number(&g.rate_per_minute));
+    m.insert("daily_requests".into(), number(&g.daily_requests));
+    m.insert("daily_mb".into(), g.daily_mb.parse::<f64>().map_or(Value::Null, |n| json!(n)));
+    m.insert("max_chars".into(), number(&g.max_chars));
+    m
+}
+
+async fn account_json(db: &Db, user: &User) -> Result<Value> {
+    let mut a = rules_json(&Grant::of_account(user));
+    a.insert("name".into(), json!(user.name));
+    a.insert("admin".into(), json!(user.is_admin));
+    a.insert("enabled".into(), json!(user.enabled));
+    let tokens: Vec<Value> = db
+        .tokens_with_usage(user.id, db::start_of_utc_day())
+        .await?
+        .into_iter()
+        .map(|(t, _)| {
+            let g = Grant::of_token(&t);
+            let mut m = rules_json(&g);
+            m.insert("name".into(), json!(t.name));
+            m.insert("key_prefix".into(), json!(t.key_prefix));
+            m.insert("enabled".into(), json!(t.enabled));
+            m.insert("expires".into(), json!((!g.expires.is_empty()).then_some(g.expires)));
+            Value::Object(m)
+        })
+        .collect();
+    a.insert("tokens".into(), Value::Array(tokens));
+    Ok(Value::Object(a))
+}
+
+async fn account_list(paths: &Paths) -> Result<Value> {
+    let db = open_db(paths, false)?;
+    let mut accounts = vec![];
+    for (user, _) in db.users_with_quota_usage().await? {
+        accounts.push(account_json(&db, &user).await?);
+    }
+    Ok(json!({ "changed": false, "accounts": accounts }))
+}
+
+async fn account_show(paths: &Paths, name: &str) -> Result<Value> {
+    let db = open_db(paths, false)?;
+    let found = db
+        .sign_in_by_name(name.to_string())
+        .await?
+        .with_context(|| format!("there is no account {name:?}"))?;
+    let user = db.get_user(found.id).await?.context("the account has just been deleted")?;
+    Ok(json!({ "changed": false, "account": account_json(&db, &user).await? }))
 }
 
 /// Whether `key` has the shape of the keys [`mcp::generate_key`] makes: nothing weaker is taken.
@@ -1179,6 +1300,43 @@ mod tests {
         );
         let trusted = ["account", "ensure", "t", "--services", "epo_ops", "--trusted-only", "true"];
         assert!(refused(&p, &trusted).await.contains("trusted"));
+    }
+
+    #[tokio::test]
+    async fn lists_and_show() {
+        let s = Scratch::new();
+        let p = set_up(&s).await;
+        let brave = s.file("brave", "brave-key");
+        ok(&p, &["source", "set", "brave", "--secret-file", &brave]).await;
+        let find = |v: &Value, k: &str, n: &str| {
+            v.as_array().unwrap().iter().find(|x| x[k] == n).unwrap().clone()
+        };
+        let tools = ok(&p, &["tool", "list"]).await["tools"].clone();
+        assert_eq!(find(&tools, "name", "family")["services"], json!(["epo_ops"]));
+        let services = ok(&p, &["service", "list"]).await["services"].clone();
+        let (b, o) = (find(&services, "id", "brave"), find(&services, "id", "epo_ops"));
+        assert_eq!((&b["source"], &b["key_stored"]), (&json!("brave"), &json!(true)));
+        assert_eq!(
+            (&o["source"], &o["key_stored"], &o["key"]),
+            (&json!("ops"), &json!(false), &json!("required"))
+        );
+
+        ok(&p, &["account", "ensure", "hermes", "--tools", "family", "--daily-mb", "1.5"]).await;
+        let key = mcp::generate_key().0;
+        let file = s.file("key", &key);
+        ok(&p, &["token", "ensure", "--account", "hermes", "--name", "a", "--key-file", &file])
+            .await;
+        let shown = ok(&p, &["account", "show", "hermes"]).await["account"].clone();
+        assert_eq!((&shown["tools"], &shown["services"]), (&json!(["family"]), &json!("all")));
+        assert_eq!((&shown["daily_mb"], &shown["rate_per_minute"]), (&json!(1.5), &Value::Null));
+        assert_eq!(
+            (&shown["tokens"][0]["tools"], &shown["tokens"][0]["expires"]),
+            (&json!("all"), &Value::Null)
+        );
+        let all = ok(&p, &["account", "list"]).await;
+        assert_eq!(all["accounts"].as_array().unwrap().len(), 2);
+        assert!(!all.to_string().contains(&key) && !all.to_string().contains(&mcp::hash_key(&key)));
+        assert!(refused(&p, &["account", "show", "nobody"]).await.contains("no account"));
     }
 
     #[tokio::test]

@@ -28,6 +28,9 @@ All are `anteria-server admin <command> [--env FILE]`. Only `init` creates a dat
 | `init --username NAME --password-file F` | Creates the first admin, and the key file if no key is configured | An admin exists: unchanged, the password is not touched |
 | `source set SOURCE --secret-file F` | Seals and stores a source's key (`ops`: consumer key on line 1, secret on line 2) | Same value stored: unchanged |
 | `source list` | Which sources have a key. Never prints one | |
+| `tool list` | Every tool, the services it uses, whether it is on for the server | |
+| `service list` | Every service: its id, its name for `source set`, whether it needs a key and has one, whether it is trusted | |
+| `account list`, `account show NAME` | Accounts with their rules, and their tokens with theirs. Never a key, only the first characters | |
 | `account ensure NAME [rules]` | Creates an ordinary account, with no password | Same rules: unchanged. Different: refuses without `--update` |
 | `token new-key` | Prints a new random token key, to keep in a vault | |
 | `token ensure --account NAME --name TOKEN --key-file F [rules]` | Creates a token with the key in `F` | Same key and rules: unchanged. Another key: refuses without `--replace`, which keeps the token's rules. Other rules: refuses without `--update` |

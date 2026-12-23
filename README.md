@@ -178,7 +178,8 @@ run cpc load --version 2026.08
 systemctl restart anteria                            # source keys and CPC titles are read at start
 ```
 
-`account ensure` and `token ensure` take the tools, services and limits of the web forms.
+`account ensure` and `token ensure` take the tools, services and limits of the web forms;
+`tool list`, `service list` and `account list` show what there is.
 Every command can be repeated: it answers whether it changed anything. `admin backup DIR` copies the
 database while the server runs. Details: [admin commands](docs/admin-cli.md).
 
